@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en-AU">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>ZapSquad Jobs</title>
+  <meta name="description" content="Job records, unit details and before and after photos for ZapSquad, saved to OneDrive.">
+  <meta name="theme-color" content="#0b2340">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="ZS Jobs">
+  <meta name="robots" content="noindex">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="apple-touch-icon" href="icons/icon-180.png">
+  <link rel="icon" href="icons/icon-192.png" type="image/png">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="bar">
+    <div class="bar-in">
+      <div class="bar-title">
+        <span class="brand">ZAP<b>SQUAD</b> Jobs</span>
+        <span class="sub" id="syncState">Starting…</span>
+      </div>
+      <button type="button" class="bar-btn" id="backBtn" hidden>Back</button>
+      <button type="button" class="bar-btn" id="settingsBtn" aria-label="Settings">Settings</button>
+    </div>
+  </header>
+  <main class="wrap" id="app"></main>
+  <script src="config.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js" defer></script>
+  <script src="app.js" defer></script>
+</body>
+</html>
