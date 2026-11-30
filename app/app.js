@@ -211,17 +211,43 @@ async function addPhotos(input) {
       const b = await shrink(f); const pid = uid(); await putBlob(pid, b);
       const count = draft.photos.filter((p) => p.tag === tag).length + 1;
       draft.photos.push({ pid, tag, unit, name: `${tag}${unit ? ' unit ' + unit : ''} ${count} ${pid.slice(0, 4)}.jpg`, takenAt: f.lastModified || Date.now(), uploaded: false });
-      n++; dirty = true;
+      n++; dirty = true; saveDraftNow();
     } catch (e) {}
   }
   busy--; renderEdit();
-  const s = st(); if (s) { s.textContent = `${n} photo${n === 1 ? '' : 's'} added. Tap Save job to keep them.`; s.className = 'status ok'; }
+  const s = st(); if (s) { s.textContent = `${n} photo${n === 1 ? '' : 's'} added. Tap Save job when you're done.`; s.className = 'status ok'; }
 }
+
+/* ───────── drafts: kept on the phone as you type, so closing the app loses nothing ───────── */
+const DKEY = 'zs.drafts';
+const readDrafts = () => { try { return JSON.parse(store.get(DKEY) || '{}') || {}; } catch (e) { return {}; } };
+const writeDrafts = (d) => store.set(DKEY, JSON.stringify(d));
+let draftTimer = 0, toast = '', confirmDraftDel = '';
+function saveDraftNow() {
+  clearTimeout(draftTimer); if (view.name !== 'edit' || !draft || !dirty) return;
+  const d = readDrafts(); d[draft.id] = { job: draft, editId: view.id || null, savedAt: Date.now() };
+  writeDrafts(d); store.set('zs.openDraft', draft.id);
+  const s = $('#saveStatus'); if (s) s.textContent = 'Draft kept on this phone';
+}
+function saveDraftSoon() { clearTimeout(draftTimer); draftTimer = setTimeout(saveDraftNow, 400); }
+function dropDraft(id, photosToo) {
+  const d = readDrafts(), x = d[id]; if (store.get('zs.openDraft') === id) store.del('zs.openDraft'); if (!x) return;
+  delete d[id]; writeDrafts(d);
+  if (photosToo) { const keep = new Set(((jobs.find((j) => j.id === id) || {}).photos || []).map((p) => p.pid)); for (const p of x.job.photos || []) if (!keep.has(p.pid)) delBlob(p.pid).catch(() => {}); }
+}
+function openDraft(id, restored) {
+  const x = readDrafts()[id]; if (!x) return false;
+  draft = x.job; dirty = true; view = { name: 'edit', restored: !!restored }; if (x.editId) view.id = x.editId;
+  store.set('zs.openDraft', id); renderEdit(); scrollTo(0, 0); return true;
+}
+const whenSaved = (t) => new Date(t).toLocaleString('en-AU', { weekday: 'short', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' });
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') saveDraftNow(); });
+window.addEventListener('pagehide', saveDraftNow);
 
 /* ───────── views ───────── */
 let jobs = [], view = { name: 'list' }, draft = null, dirty = false, busy = 0, filter = 'All', query = '';
 async function refresh() { jobs = await allLocal(); if (view.name !== 'edit') render(); updateSync(); }
-function go(v) { view = v; if (v.name !== 'edit') { draft = null; dirty = false; } render(); scrollTo(0, 0); }
+function go(v) { view = v; if (v.name !== 'edit') { draft = null; dirty = false; clearTimeout(draftTimer); store.del('zs.openDraft'); } render(); scrollTo(0, 0); }
 backBtn.addEventListener('click', () => {
   if (view.name === 'edit' && dirty && !view.leave) { view.leave = true; renderEdit(); scrollTo(0, 0); return; }
   if (view.name === 'edit' && view.id) go({ name: 'detail', id: view.id }); else go({ name: 'list' });
@@ -239,11 +265,16 @@ function renderList() {
     .sort((a, b) => (b.date || '').localeCompare(a.date || '') || b.updatedAt - a.updatedAt);
   let h = '';
   if (flash) h += `<div class="banner"><b>${esc(flash)}</b></div>`;
+  if (toast) { h += `<p class="status ok" role="status">${esc(toast)}</p>`; toast = ''; }
   const waitingN = jobs.filter((j) => !j.synced).length;
   if (!clientId() || !everConnected() || (waitingN && !connected() && navigator.onLine)) h += `<div class="banner"><b>${!clientId() ? 'Set up Google Drive to back up your jobs.' : !everConnected() ? 'Connect Google Drive so your jobs are backed up.' : `${waitingN} job${waitingN === 1 ? ' is' : 's are'} waiting to upload.`}</b><span class="note">Jobs are saved on this phone until then.</span><div class="row"><button class="btn sun" type="button" data-act="${clientId() ? 'signin' : 'settings'}">${clientId() ? 'Connect Google Drive' : 'Set up Google Drive'}</button></div></div>`;
   h += `<div class="row between"><h1 style="font-size:26px">Jobs</h1><button class="btn sun" type="button" data-act="new">+ New job</button></div>
   <input class="search" id="q" type="search" placeholder="Search name, suburb, model or serial" value="${esc(query)}" aria-label="Search jobs">
   <div class="chips" role="group" aria-label="Filter by status">${['All', ...STATUSES].map((s) => `<button type="button" class="chip" data-filter="${s}" aria-pressed="${filter === s}">${s}</button>`).join('')}</div>`;
+  const dr = Object.entries(readDrafts()).sort((a, b) => b[1].savedAt - a[1].savedAt);
+  if (dr.length) h += `<div class="card drafts"><h2 style="font-size:18px">Drafts (${dr.length})</h2><p class="note">Not saved as jobs yet. Tap Continue to finish one.</p>${dr.map(([id, x]) => `<div class="draft"><div class="dt"><b>${esc(title(x.job))}${x.editId ? ' · changes' : ''}</b><span class="note">${x.job.customer?.suburb ? esc(x.job.customer.suburb) + ' · ' : ''}${pc(x.job)} photo${pc(x.job) === 1 ? '' : 's'} · ${esc(whenSaved(x.savedAt))}</span></div>${confirmDraftDel === id
+    ? `<div class="row"><button class="btn danger" type="button" data-deldraftyes="${esc(id)}">Delete draft</button><button class="btn ghost" type="button" data-deldraftno="1">Keep</button></div>`
+    : `<div class="row"><button class="btn" type="button" data-draft="${esc(id)}">Continue</button><button class="btn ghost" type="button" data-deldraft="${esc(id)}">Delete</button></div>`}</div>`).join('')}</div>`;
   if (!jobs.length) h += `<div class="card empty"><h2>No jobs yet</h2><p class="note">After each job, tap New job to record the customer, unit models and serials, and before and after photos.</p><button class="btn" type="button" data-act="new">+ New job</button></div>`;
   else if (!list.length) h += `<div class="card"><p class="note">No jobs match that search.</p></div>`;
   else h += list.map((j) => `<button type="button" class="job" data-open="${esc(j.id)}"><span class="n">${esc(title(j))}</span><span class="pill st-${esc(j.status)}">${esc(j.status)}</span>
@@ -289,7 +320,8 @@ function renderEdit() {
   const unitPick = j.units.length > 1 ? `<label class="f" style="max-width:240px">New photos are for<select id="phUnit"><option value="">All units</option>${j.units.map((u, i) => `<option value="${i + 1}"${String(view.phUnit || '') === String(i + 1) ? ' selected' : ''}>Unit ${i + 1}${u.room ? ' · ' + esc(u.room) : ''}</option>`).join('')}</select></label>` : '';
   const photos = j.photos.length ? `<div class="ph-grid">${j.photos.map((p, i) => `<figure class="ph"><img data-pid="${esc(p.pid)}" alt="${esc(p.tag)} photo"><span class="t ${esc(p.tag)}">${esc(p.tag)}</span>${p.unit ? `<span class="u">Unit ${esc(p.unit)}</span>` : ''}<button type="button" class="x" data-rmph="${i}" aria-label="Remove photo">✕</button></figure>`).join('')}</div>` : '<p class="note">Take photos, or pick them from your library or Files.</p>';
   app.innerHTML = `
-  ${view.leave ? `<div class="confirm"><b>Leave without saving?</b><span class="note">Your changes to this job will be lost.</span><div class="row"><button class="btn danger" type="button" data-act="leaveyes">Leave</button><button class="btn ghost" type="button" data-act="leaveno">Keep editing</button></div></div>` : ''}
+  ${view.restored ? `<div class="banner"><b>Picked up where you left off.</b><span class="note">This is your draft from before the app closed.</span></div>` : ''}
+  ${view.leave ? `<div class="confirm"><b>This job isn't saved yet.</b><span class="note">Keep it as a draft to finish later, or throw away these changes.</span><div class="row"><button class="btn" type="button" data-act="savedraft">Keep as draft</button><button class="btn danger" type="button" data-act="leaveyes">Throw away</button><button class="btn ghost" type="button" data-act="leaveno">Keep editing</button></div></div>` : ''}
   <div class="card"><h2>Customer</h2><div class="g2">
     ${field('Name', 'customer.name', c.name, 'text', 'autocomplete="off"')}${field('Phone', 'customer.phone', c.phone, 'tel', 'autocomplete="off"')}
     ${field('Street address', 'customer.address', c.address, 'text', 'autocomplete="off"')}${field('Suburb', 'customer.suburb', c.suburb, 'text', 'list="suburbs" autocomplete="off"')}
@@ -310,14 +342,14 @@ function renderEdit() {
     ${area('Work done', 'workDone', j.workDone, 'Covers off, coil and fan barrel washed, filters cleaned, tested')}
     ${area('Issues found', 'issues', j.issues, 'Heavy mould on fan barrel, drain line partly blocked')}
     ${area('Recommended', 'recommend', j.recommend, 'Clean again in 12 months')}</div>
-  <div class="savebar"><div class="row"><span class="status" id="saveStatus" role="status" aria-live="polite">${dirty ? 'Not saved yet' : ''}</span><button class="btn" type="button" data-act="save" ${busy ? 'disabled' : ''}>${busy ? 'Adding photos…' : 'Save job'}</button></div></div>`;
+  <div class="savebar"><div class="row"><span class="status" id="saveStatus" role="status" aria-live="polite">${dirty ? 'Draft kept on this phone' : ''}</span><span class="sb-btns"><button class="btn ghost" type="button" data-act="savedraft" ${busy ? 'disabled' : ''}>Save draft</button><button class="btn" type="button" data-act="save" ${busy ? 'disabled' : ''}>${busy ? 'Adding photos…' : 'Save job'}</button></span></div></div>`;
   app.querySelectorAll('[data-p]').forEach((el) => el.addEventListener('input', () => { setPath(draft, el.dataset.p, el.value); markDirty(); }));
   app.querySelectorAll('input[type=file][data-tag]').forEach((el) => el.addEventListener('change', () => addPhotos(el)));
   const pu = $('#phUnit'); if (pu) pu.addEventListener('change', () => { view.phUnit = pu.value; });
   fillPhotos(j);
 }
 function setPath(o, path, v) { const k = path.split('.'); let t = o; for (let i = 0; i < k.length - 1; i++) t = t[k[i]]; t[k[k.length - 1]] = v; }
-function markDirty() { dirty = true; const s = $('#saveStatus'); if (s && !s.textContent) s.textContent = 'Not saved yet'; }
+function markDirty() { dirty = true; const s = $('#saveStatus'); if (s && !s.textContent) s.textContent = 'Not saved yet'; saveDraftSoon(); }
 
 function renderSettings() {
   setBar(true, 'Done');
@@ -355,7 +387,7 @@ async function saveJob() {
   const j = JSON.parse(JSON.stringify(draft)); j.updatedAt = Date.now(); j.synced = false;
   const old = jobs.find((x) => x.id === j.id);
   for (const p of old?.photos || []) if (!j.photos.some((q) => q.pid === p.pid)) { delBlob(p.pid).catch(() => {}); if (p.uploaded && p.fileId && connected()) trash(p.fileId).catch(() => {}); }
-  await saveLocal(j); dirty = false; await refresh(); go({ name: 'detail', id: j.id }); syncAll();
+  await saveLocal(j); dropDraft(j.id); dirty = false; await refresh(); go({ name: 'detail', id: j.id }); syncAll();
 }
 async function deleteJob() {
   const j = jobs.find((x) => x.id === view.id); if (!j) return;
@@ -467,14 +499,19 @@ app.addEventListener('click', async (e) => {
   const t = e.target.closest('button'); if (!t) return;
   if (t.dataset.open) return go({ name: 'detail', id: t.dataset.open });
   if (t.dataset.filter) { filter = t.dataset.filter; return renderList(); }
+  if (t.dataset.draft) return openDraft(t.dataset.draft);
+  if (t.dataset.deldraft) { confirmDraftDel = t.dataset.deldraft; return renderList(); }
+  if (t.dataset.deldraftno) { confirmDraftDel = ''; return renderList(); }
+  if (t.dataset.deldraftyes) { dropDraft(t.dataset.deldraftyes, true); confirmDraftDel = ''; toast = 'Draft deleted.'; return renderList(); }
   if (t.dataset.rmunit) { draft.units.splice(+t.dataset.rmunit, 1); markDirty(); return renderEdit(); }
   if (t.dataset.rmph) { draft.photos.splice(+t.dataset.rmph, 1); markDirty(); return renderEdit(); }
   switch (t.dataset.act) {
     case 'new': draft = blankJob(); dirty = false; view = { name: 'edit' }; renderEdit(); scrollTo(0, 0); break;
-    case 'edit': { const j = jobs.find((x) => x.id === view.id); draft = JSON.parse(JSON.stringify(j)); if (!draft.units?.length) draft.units = [blankUnit()]; draft.photos = draft.photos || []; draft.customer = Object.assign({ name: '', phone: '', email: '', address: '', suburb: '' }, draft.customer || {}); dirty = false; view = { name: 'edit', id: j.id }; renderEdit(); scrollTo(0, 0); break; }
+    case 'edit': { const j = jobs.find((x) => x.id === view.id); if (readDrafts()[j.id]) { openDraft(j.id); break; } draft = JSON.parse(JSON.stringify(j)); if (!draft.units?.length) draft.units = [blankUnit()]; draft.photos = draft.photos || []; draft.customer = Object.assign({ name: '', phone: '', email: '', address: '', suburb: '' }, draft.customer || {}); dirty = false; view = { name: 'edit', id: j.id }; renderEdit(); scrollTo(0, 0); break; }
     case 'addunit': draft.units.push(blankUnit()); markDirty(); renderEdit(); break;
     case 'save': saveJob(); break;
-    case 'leaveyes': dirty = false; view.leave = false; backBtn.click(); break;
+    case 'leaveyes': if (draft) dropDraft(draft.id, true); dirty = false; view.leave = false; backBtn.click(); break;
+    case 'savedraft': if (busy) break; { const had = dirty; saveDraftNow(); toast = had ? `Draft saved. It's under Drafts when you're ready.` : ''; go(view.id && !had ? { name: 'detail', id: view.id } : { name: 'list' }); } break;
     case 'leaveno': view.leave = false; renderEdit(); break;
     case 'pdf': outPDF(t); break;
     case 'link': copyLink(); break;
@@ -500,7 +537,7 @@ document.addEventListener('visibilitychange', () => { if (document.visibilitySta
 (async () => {
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
   finishConnect();
-  jobs = await allLocal(); render(); updateSync();
+  jobs = await allLocal(); const od = store.get('zs.openDraft'); if (!(od && openDraft(od, true))) render(); updateSync();
   if (connected() && navigator.onLine) {
     try { const r = await gd(`${API}/about?fields=user(emailAddress,displayName)`); if (r.ok) { const u = (await r.json()).user || {}; store.set('zs.gemail', u.emailAddress || ''); store.set('zs.gname', u.displayName || ''); } } catch (e) {}
     syncAll();

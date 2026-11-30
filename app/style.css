@@ -77,3 +77,13 @@ label.f{display:grid;gap:5px;font-weight:700;font-size:14px;color:var(--body);mi
 .banner{border-radius:14px;padding:14px;display:grid;gap:10px;background:var(--warnbg);border:1px solid #f0d58c}
 .steps{margin:0;padding-left:20px;display:grid;gap:6px;color:var(--body)}
 code{background:#eef3f8;padding:1px 6px;border-radius:6px;font-size:14px;word-break:break-all}
+
+/* drafts */
+.drafts { border-left: 4px solid var(--sun, #ffc845); }
+.draft { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between; padding: 10px 0; border-top: 1px solid #e3ebf3; }
+.draft .dt { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.savebar .row { flex-wrap: nowrap; }
+.savebar .status { flex: 1 1 auto; min-width: 0; font-size: 13px; }
+.sb-btns { display: flex; gap: 8px; flex: none; }
+.sb-btns .btn { padding-left: 16px; padding-right: 16px; }
+.confirm .row { flex-wrap: wrap; }
