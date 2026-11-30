@@ -1,5 +1,5 @@
 // Offline shell for ZapSquad Jobs. Network-first for the app's own files so updates from GitHub show up straight away.
-const CACHE = 'zs-jobs-v4';
+const CACHE = 'zs-jobs-v5';
 const SHELL = ['./', 'index.html', 'style.css', 'app.js', 'config.js', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-180.png'];
 const PDF_LIB = 'https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js';
 
