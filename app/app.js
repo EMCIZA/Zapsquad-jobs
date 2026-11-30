@@ -8,6 +8,7 @@ const BIZ = { name: 'ZapSquad', phone: '0458 003 405', email: 'Info@zapsquad.com
 const SERVICES = ['Aircon clean (basic)', 'Aircon clean (major)', 'Aircon service check', 'Aircon installation', 'Electrical work', 'Smoke alarms', 'Other'];
 const STATUSES = ['Booked', 'Done', 'Follow-up'];
 const SUBURBS = ['Kurwongbah', 'Petrie', 'Kallangur', 'Murrumba Downs', 'Griffin', 'North Lakes', 'Dakabin', 'Narangba', 'Lawnton', 'Strathpine', 'Brendale', 'Mango Hill'];
+const VERSION = '1.3 (drafts)';
 const SCOPE = 'https://www.googleapis.com/auth/drive.file';
 const REDIRECT = CFG.redirectUri || (location.origin + location.pathname.replace(/index\.html$/, ''));
 
@@ -242,7 +243,7 @@ function openDraft(id, restored) {
 }
 const whenSaved = (t) => new Date(t).toLocaleString('en-AU', { weekday: 'short', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' });
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') saveDraftNow(); });
-window.addEventListener('pagehide', saveDraftNow);
+window.addEventListener('pagehide', saveDraftNow); window.addEventListener('blur', saveDraftNow);
 
 /* ───────── views ───────── */
 let jobs = [], view = { name: 'list' }, draft = null, dirty = false, busy = 0, filter = 'All', query = '';
@@ -343,13 +344,13 @@ function renderEdit() {
     ${area('Issues found', 'issues', j.issues, 'Heavy mould on fan barrel, drain line partly blocked')}
     ${area('Recommended', 'recommend', j.recommend, 'Clean again in 12 months')}</div>
   <div class="savebar"><div class="row"><span class="status" id="saveStatus" role="status" aria-live="polite">${dirty ? 'Draft kept on this phone' : ''}</span><span class="sb-btns"><button class="btn ghost" type="button" data-act="savedraft" ${busy ? 'disabled' : ''}>Save draft</button><button class="btn" type="button" data-act="save" ${busy ? 'disabled' : ''}>${busy ? 'Adding photos…' : 'Save job'}</button></span></div></div>`;
-  app.querySelectorAll('[data-p]').forEach((el) => el.addEventListener('input', () => { setPath(draft, el.dataset.p, el.value); markDirty(); }));
+  app.querySelectorAll('[data-p]').forEach((el) => ['input', 'change', 'blur'].forEach((ev) => el.addEventListener(ev, () => { if (ev !== 'blur' || dirty) { setPath(draft, el.dataset.p, el.value); markDirty(); } })));
   app.querySelectorAll('input[type=file][data-tag]').forEach((el) => el.addEventListener('change', () => addPhotos(el)));
   const pu = $('#phUnit'); if (pu) pu.addEventListener('change', () => { view.phUnit = pu.value; });
   fillPhotos(j);
 }
 function setPath(o, path, v) { const k = path.split('.'); let t = o; for (let i = 0; i < k.length - 1; i++) t = t[k[i]]; t[k[k.length - 1]] = v; }
-function markDirty() { dirty = true; const s = $('#saveStatus'); if (s && !s.textContent) s.textContent = 'Not saved yet'; saveDraftSoon(); }
+function markDirty() { dirty = true; saveDraftNow(); }
 
 function renderSettings() {
   setBar(true, 'Done');
@@ -372,7 +373,8 @@ function renderSettings() {
   <div class="card"><h2>Phone storage</h2>
     <p class="note">Photos stay on this phone until they're uploaded. Once a job is on Google Drive you can remove its photos from the phone; they reload from Google Drive when you open the job.</p>
     <div class="row"><button class="btn ghost" type="button" data-act="free">Free up phone space</button></div>
-    <p class="status" id="freeStatus" role="status" aria-live="polite"></p></div>`;
+    <p class="status" id="freeStatus" role="status" aria-live="polite"></p></div>
+  <p class="note" style="text-align:center">App version ${VERSION}</p>`;
 }
 function render() {
   if (view.name === 'edit' && draft) renderEdit();
