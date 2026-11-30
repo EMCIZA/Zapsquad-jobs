@@ -8,7 +8,7 @@ const BIZ = { name: 'ZapSquad', phone: '0458 003 405', email: 'Info@zapsquad.com
 const SERVICES = ['Aircon clean (basic)', 'Aircon clean (major)', 'Aircon service check', 'Aircon installation', 'Electrical work', 'Smoke alarms', 'Other'];
 const STATUSES = ['Booked', 'Done', 'Follow-up'];
 const SUBURBS = ['Kurwongbah', 'Petrie', 'Kallangur', 'Murrumba Downs', 'Griffin', 'North Lakes', 'Dakabin', 'Narangba', 'Lawnton', 'Strathpine', 'Brendale', 'Mango Hill'];
-const VERSION = '1.4 (QR stickers)';
+const VERSION = '1.4.1 (QR stickers)';
 const SCOPE = 'https://www.googleapis.com/auth/drive.file';
 const REDIRECT = CFG.redirectUri || (location.origin + location.pathname.replace(/index\.html$/, ''));
 
@@ -230,14 +230,19 @@ async function showSticker(id, label) {
       <p class="note">For <b>${esc(label)}</b>. Print it, stick it on the side of the indoor unit, and the customer can scan it any time.</p>
       <div class="chips" role="group" aria-label="Label size">${Object.entries(FORMATS).map(([k, v]) => `<button type="button" class="chip" data-fmt="${k}" aria-pressed="${k === fmt}">${v.name}</button>`).join('')}</div>
       <div class="lbl-prev"><img alt="QR sticker preview" src="${cv.toDataURL('image/png')}"></div>
-      <div class="row"><button class="btn" type="button" data-share>Print or share</button><a class="btn ghost" download="ZapSquad QR ${esc(clean(label, 30))}.png" href="${cv.toDataURL('image/png')}">Save image</a><a class="btn ghost" href="${esc(url)}" target="_blank" rel="noopener">Open customer page</a></div>
-      <p class="note">Tap <b>Print or share</b>, then choose your label printer's app, or <b>Save Image</b> and print it from Photos in the printer app. The page goes live once the job is saved and uploaded.</p>
+      <div class="row"><button class="btn" type="button" data-share>Print or share</button><button class="btn ghost" type="button" data-save>Save image</button><a class="btn ghost" href="${esc(url)}" target="_blank" rel="noopener">Open customer page</a></div>
+      <p class="note">Tap <b>Print or share</b> and choose your label printer's app. Or tap <b>Save image</b>, choose <b>Save Image</b> to put it in Photos, and print it from there in the printer app. You can also press and hold the sticker above to save it. The page goes live once the job is saved and uploaded.</p>
       <p class="status" id="stStatus" role="status" aria-live="polite"></p></div>`;
-    ov.querySelector('[data-share]').onclick = () => cv.toBlob(async (b) => {
-      const file = new File([b], `ZapSquad QR ${clean(label, 30)}.png`, { type: 'image/png' });
-      try { if (navigator.canShare && navigator.canShare({ files: [file] })) await navigator.share({ files: [file] }); else throw Object.assign(new Error(), { name: 'NoShare' }); }
-      catch (e) { if (e.name !== 'AbortError') { const s = ov.querySelector('#stStatus'); s.textContent = 'Sharing isn\'t available here. Use Save image instead.'; s.className = 'status err'; } }
+    const share = (forSave) => cv.toBlob(async (b) => {
+      const name = `ZapSquad QR ${clean(label, 30)}.png`, file = new File([b], name, { type: 'image/png' }), s = ov.querySelector('#stStatus');
+      try {
+        if (navigator.canShare && navigator.canShare({ files: [file] })) { await navigator.share({ files: [file] }); if (forSave) { s.textContent = 'If you picked Save Image, it\'s in your Photos.'; s.className = 'status ok'; } return; }
+        if (forSave && !navigator.standalone) { const a = document.createElement('a'); a.href = URL.createObjectURL(b); a.download = name; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 4000); return; }
+        throw Object.assign(new Error(), { name: 'NoShare' });
+      } catch (e) { if (e.name !== 'AbortError') { s.textContent = 'Press and hold the sticker above, then tap Save to Photos.'; s.className = 'status err'; } }
     }, 'image/png');
+    ov.querySelector('[data-share]').onclick = () => share(false);
+    ov.querySelector('[data-save]').onclick = () => share(true);
   };
   ov.addEventListener('click', (e) => { const t = e.target.closest('button'); if (!t && e.target !== ov) return; if (e.target === ov || (t && t.hasAttribute('data-x'))) { ov.remove(); return; } if (t && t.dataset.fmt) { fmt = t.dataset.fmt; store.set('zs.labelFmt', fmt); paint(); } });
   paint(); document.body.appendChild(ov);
