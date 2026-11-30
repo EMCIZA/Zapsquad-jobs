@@ -26,7 +26,7 @@ Jobs/
 
 In this repository go to **Settings › Pages** and set **Source** to **GitHub Actions**. The app publishes to:
 
-`https://emciza.github.io/zapsquad-jobs/`
+`https://emciza.github.io/Zapsquad-jobs/`
 
 ### 2. Register the app with Microsoft (about 5 minutes, free)
 
@@ -38,7 +38,7 @@ This lets the app ask you to sign in to OneDrive. It only gets access to its own
 3. Fill it in:
    - **Name:** `ZapSquad Jobs` (this becomes the folder name in OneDrive › Apps)
    - **Supported account types:** *Personal Microsoft accounts only*
-   - **Redirect URI:** choose **Single-page application (SPA)** and enter `https://emciza.github.io/zapsquad-jobs/`
+   - **Redirect URI:** choose **Single-page application (SPA)** and enter `https://emciza.github.io/Zapsquad-jobs/`
 4. Click **Register**, then copy the **Application (client) ID** from the Overview page.
 5. Go to **API permissions › Add a permission › Microsoft Graph › Delegated permissions**, tick **Files.ReadWrite.AppFolder** and **offline_access**, and click **Add permissions**. (`User.Read` is usually there already.)
 6. Paste the Application (client) ID into `app/config.js` between the quotes on the `clientId` line and commit. Or skip this and paste it into the app's Settings screen on each device.
@@ -47,7 +47,7 @@ If you registered with *work, school and personal accounts* instead, change `ten
 
 ### 3. Put it on your iPhone
 
-1. Open `https://emciza.github.io/zapsquad-jobs/` in **Safari**.
+1. Open `https://emciza.github.io/Zapsquad-jobs/` in **Safari**.
 2. Tap **Share › Add to Home Screen**.
 3. Open it from the Home Screen, tap **Sign in to OneDrive**, and sign in.
 
