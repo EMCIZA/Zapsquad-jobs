@@ -9,7 +9,7 @@ const SERVICES = ['Aircon clean (basic)', 'Aircon clean (major)', 'Aircon servic
 const STATUSES = ['Booked', 'Done', 'Follow-up'];
 const SUBURBS = ['Kurwongbah', 'Petrie', 'Kallangur', 'Murrumba Downs', 'Griffin', 'North Lakes', 'Dakabin', 'Narangba', 'Lawnton', 'Strathpine', 'Brendale', 'Mango Hill'];
 const SCOPE = 'https://www.googleapis.com/auth/drive.file';
-const REDIRECT = location.origin + location.pathname;
+const REDIRECT = CFG.redirectUri || (location.origin + location.pathname.replace(/index\.html$/, ''));
 
 const $ = (s) => document.querySelector(s);
 const app = $('#app'), backBtn = $('#backBtn'), settingsBtn = $('#settingsBtn'), syncState = $('#syncState');
