@@ -1,16 +1,14 @@
-// ZapSquad Jobs: job records saved on the phone first, then uploaded to OneDrive (Apps folder) when online.
+// ZapSquad Jobs: job records saved on the phone first, then uploaded to Google Drive when online.
 (() => {
 'use strict';
 
-const CFG = Object.assign({ clientId: '', tenant: 'consumers', jobsFolder: 'Jobs' }, window.ZS_CONFIG || {});
+const CFG = Object.assign({ clientId: '' }, window.ZS_CONFIG || {});
 const BIZ = { name: 'ZapSquad', phone: '0458 003 405', email: 'Info@zapsquad.com.au', web: 'zapsquad.com.au',
   lic: 'QLD Electrical Contractor Licence No. 1513541 · Refrigerant Handling Licence' };
 const SERVICES = ['Aircon clean (basic)', 'Aircon clean (major)', 'Aircon service check', 'Aircon installation', 'Electrical work', 'Smoke alarms', 'Other'];
 const STATUSES = ['Booked', 'Done', 'Follow-up'];
 const SUBURBS = ['Kurwongbah', 'Petrie', 'Kallangur', 'Murrumba Downs', 'Griffin', 'North Lakes', 'Dakabin', 'Narangba', 'Lawnton', 'Strathpine', 'Brendale', 'Mango Hill'];
-const GRAPH = 'https://graph.microsoft.com/v1.0';
-const AUTH = () => `https://login.microsoftonline.com/${CFG.tenant}/oauth2/v2.0`;
-const SCOPE = 'Files.ReadWrite.AppFolder User.Read offline_access';
+const SCOPE = 'https://www.googleapis.com/auth/drive.file';
 const REDIRECT = location.origin + location.pathname;
 
 const $ = (s) => document.querySelector(s);
@@ -48,131 +46,134 @@ const putBlob = (pid, b) => tx('photos', 'readwrite', (s) => s.put(b, pid));
 const getBlob = (pid) => tx('photos', 'readonly', (s) => s.get(pid));
 const delBlob = (pid) => tx('photos', 'readwrite', (s) => s.delete(pid));
 
-/* ───────── Microsoft sign-in (authorization code + PKCE, no library) ───────── */
-const b64url = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-const randStr = (n = 48) => b64url(crypto.getRandomValues(new Uint8Array(n)));
-let tokens = null;
-try { tokens = JSON.parse(store.get('zs.tokens') || 'null'); } catch (e) { tokens = null; }
-const signedIn = () => !!(tokens && tokens.refresh_token);
-
-async function signIn() {
+/* ───────── Google sign-in (OAuth token returned in the address bar, no library) ───────── */
+const randStr = (n = 24) => btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(n)))).replace(/[+/=]/g, '');
+let tok = null;
+try { tok = JSON.parse(store.get('zs.gtoken') || 'null'); } catch (e) { tok = null; }
+const connected = () => !!(tok && tok.access_token && Date.now() < tok.expires);
+const everConnected = () => !!store.get('zs.gconnected');
+function connect() {
   if (!clientId()) { go({ name: 'settings' }); return; }
-  const verifier = randStr(48), state = randStr(16);
-  const challenge = b64url(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier)));
-  store.set('zs.pkce', JSON.stringify({ verifier, state }));
-  const q = new URLSearchParams({ client_id: clientId(), response_type: 'code', redirect_uri: REDIRECT, response_mode: 'query', scope: SCOPE,
-    code_challenge: challenge, code_challenge_method: 'S256', state, prompt: 'select_account' });
-  location.assign(`${AUTH()}/authorize?${q}`);
+  if (view.name === 'edit' && dirty) { flash = 'Save the job first, then connect.'; return; }
+  const state = randStr(); store.set('zs.gstate', state);
+  const q = new URLSearchParams({ client_id: clientId(), redirect_uri: REDIRECT, response_type: 'token', scope: SCOPE, include_granted_scopes: 'true', state });
+  const hint = store.get('zs.gemail'); if (hint) q.set('login_hint', hint); else q.set('prompt', 'select_account consent');
+  location.assign('https://accounts.google.com/o/oauth2/v2/auth?' + q);
 }
-async function tokenRequest(params) {
-  const r = await fetch(`${AUTH()}/token`, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: new URLSearchParams(Object.assign({ client_id: clientId(), scope: SCOPE }, params)) });
-  const d = await r.json().catch(() => ({}));
-  if (!r.ok) throw Object.assign(new Error(d.error_description || 'Sign-in failed'), { code: d.error });
-  tokens = { access_token: d.access_token, refresh_token: d.refresh_token || tokens?.refresh_token, expires: Date.now() + (d.expires_in - 120) * 1000 };
-  store.set('zs.tokens', JSON.stringify(tokens));
+function finishConnect() {
+  const h = location.hash.slice(1); if (!/access_token=|error=/.test(h)) return;
+  const p = new URLSearchParams(h); history.replaceState(null, '', REDIRECT);
+  const st = store.get('zs.gstate'); store.del('zs.gstate');
+  if (p.get('error')) { flash = `Google sign-in didn't finish (${p.get('error')}).`; return; }
+  if (!st || st !== p.get('state')) { flash = 'Sign-in got out of step. Tap Connect Google Drive again.'; return; }
+  tok = { access_token: p.get('access_token'), expires: Date.now() + (Number(p.get('expires_in') || 3600) - 120) * 1000 };
+  store.set('zs.gtoken', JSON.stringify(tok)); store.set('zs.gconnected', '1'); flash = '';
 }
-async function finishSignIn() {
-  const p = new URLSearchParams(location.search);
-  if (!p.has('code') && !p.has('error')) return;
-  history.replaceState(null, '', REDIRECT);
-  if (p.has('error')) { flash = `Microsoft sign-in didn't finish: ${p.get('error_description') || p.get('error')}`; return; }
-  let saved = {}; try { saved = JSON.parse(store.get('zs.pkce') || '{}'); } catch (e) {}
-  store.del('zs.pkce');
-  if (!saved.verifier || saved.state !== p.get('state')) { flash = 'Sign-in got out of step. Tap Sign in to OneDrive again.'; return; }
-  try { await tokenRequest({ grant_type: 'authorization_code', code: p.get('code'), redirect_uri: REDIRECT, code_verifier: saved.verifier }); flash = 'Signed in to OneDrive.'; }
-  catch (e) { flash = `Sign-in failed: ${e.message}`; }
+function disconnect() {
+  if (tok) fetch('https://oauth2.googleapis.com/revoke?token=' + encodeURIComponent(tok.access_token), { method: 'POST' }).catch(() => {});
+  tok = null; ['zs.gtoken', 'zs.gemail', 'zs.gname', 'zs.gconnected', 'zs.root'].forEach((k) => store.del(k)); render(); updateSync();
 }
-async function accessToken() {
-  if (!signedIn()) throw Object.assign(new Error('Not signed in'), { code: 'signin' });
-  if (tokens.access_token && Date.now() < tokens.expires) return tokens.access_token;
-  try { await tokenRequest({ grant_type: 'refresh_token', refresh_token: tokens.refresh_token }); return tokens.access_token; }
-  catch (e) { if (navigator.onLine) { tokens = null; store.del('zs.tokens'); } throw Object.assign(new Error('Sign in again'), { code: 'signin' }); }
-}
-function signOut() { tokens = null; store.del('zs.tokens'); store.del('zs.account'); render(); updateSync(); }
 
-/* ───────── OneDrive (Microsoft Graph, app folder only) ───────── */
-const enc = (path) => path.split('/').map(encodeURIComponent).join('/');
-async function graph(url, opts = {}) {
-  const t = await accessToken();
-  const r = await fetch(url.startsWith('http') ? url : GRAPH + url, Object.assign({}, opts, { headers: Object.assign({ Authorization: `Bearer ${t}` }, opts.headers || {}) }));
-  if (r.status === 401) { tokens.expires = 0; throw Object.assign(new Error('Sign in again'), { code: 'signin' }); }
+/* ───────── Google Drive (drive.file: only files this app made) ───────── */
+const API = 'https://www.googleapis.com/drive/v3', UP = 'https://www.googleapis.com/upload/drive/v3', FOLDER = 'application/vnd.google-apps.folder';
+async function gd(url, opts = {}) {
+  if (!connected()) throw Object.assign(new Error('Connect Google Drive'), { code: 'signin' });
+  const r = await fetch(url, Object.assign({}, opts, { headers: Object.assign({ Authorization: 'Bearer ' + tok.access_token }, opts.headers || {}) }));
+  if (r.status === 401) { tok = null; store.del('zs.gtoken'); throw Object.assign(new Error('Connect Google Drive'), { code: 'signin' }); }
   return r;
 }
-const itemUrl = (path, suffix = '') => `/me/drive/special/approot:/${enc(path)}:${suffix}`;
-async function upload(path, blob, type) {
-  if (blob.size <= 3.5 * 1024 * 1024) {
-    const r = await graph(itemUrl(path, '/content'), { method: 'PUT', headers: { 'Content-Type': type || 'application/octet-stream' }, body: blob });
-    if (!r.ok) throw new Error(`Upload failed (${r.status})`);
-    return r.json();
-  }
-  const s = await graph(itemUrl(path, '/createUploadSession'), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ item: { '@microsoft.graph.conflictBehavior': 'replace' } }) });
-  if (!s.ok) throw new Error(`Upload failed (${s.status})`);
-  const { uploadUrl } = await s.json(); const CH = 327680 * 10; let last;
-  for (let i = 0; i < blob.size; i += CH) {
-    const part = blob.slice(i, Math.min(i + CH, blob.size));
-    last = await fetch(uploadUrl, { method: 'PUT', headers: { 'Content-Range': `bytes ${i}-${i + part.size - 1}/${blob.size}` }, body: part });
-    if (!last.ok && last.status !== 202) throw new Error(`Upload failed (${last.status})`);
-  }
-  return last.json().catch(() => ({}));
+async function findFiles(q) {
+  let out = [], page = '';
+  do {
+    const r = await gd(`${API}/files?` + new URLSearchParams({ q, fields: 'nextPageToken,files(id,name,appProperties)', pageSize: '1000', spaces: 'drive', ...(page ? { pageToken: page } : {}) }));
+    if (!r.ok) throw new Error('Drive list failed ' + r.status);
+    const d = await r.json(); out = out.concat(d.files || []); page = d.nextPageToken || '';
+  } while (page);
+  return out;
 }
-async function download(path) { const r = await graph(itemUrl(path, '/content')); if (!r.ok) throw new Error(`Download failed (${r.status})`); return r.blob(); }
-const jobPath = (j, rest) => `${CFG.jobsFolder}/${j.folder}${rest ? '/' + rest : ''}`;
+async function makeFolder(name, parent, props) {
+  const r = await gd(`${API}/files?fields=id`, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(Object.assign({ name, mimeType: FOLDER }, parent ? { parents: [parent] } : {}, props ? { appProperties: props } : {})) });
+  if (!r.ok) throw new Error('Folder failed ' + r.status);
+  return (await r.json()).id;
+}
+async function rootId() {
+  let id = store.get('zs.root'); if (id) return id;
+  const f = await findFiles("appProperties has { key='zsroot' and value='1' } and trashed=false");
+  id = f.length ? f[0].id : await makeFolder('ZapSquad Jobs', null, { zsroot: '1' });
+  store.set('zs.root', id); return id;
+}
+async function putFile({ name, parent, blob, mime, fileId, props }) {
+  const meta = fileId ? {} : Object.assign({ name, parents: [parent] }, props ? { appProperties: props } : {});
+  const init = await gd(`${UP}/files${fileId ? '/' + fileId : ''}?uploadType=resumable&fields=id`, { method: fileId ? 'PATCH' : 'POST',
+    headers: { 'Content-Type': 'application/json; charset=UTF-8', 'X-Upload-Content-Type': mime }, body: JSON.stringify(meta) });
+  if (fileId && init.status === 404) return putFile({ name, parent, blob, mime, props });
+  if (!init.ok) throw new Error('Upload start failed ' + init.status);
+  const loc = init.headers.get('Location'); if (!loc) throw new Error('No upload address');
+  const r = await fetch(loc, { method: 'PUT', headers: { 'Content-Type': mime }, body: blob });
+  if (!r.ok) throw new Error('Upload failed ' + r.status);
+  return (await r.json()).id;
+}
+async function getFile(id) { const r = await gd(`${API}/files/${id}?alt=media`); if (!r.ok) throw new Error('Download failed ' + r.status); return r.blob(); }
+async function trash(id) {
+  const r = await gd(`${API}/files/${id}?fields=id`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ trashed: true }) });
+  if (!r.ok && r.status !== 404) throw new Error('Trash failed ' + r.status);
+}
 
 /* ───────── sync ───────── */
 let syncing = false, flash = '';
 function folderName(j) { const c = j.customer || {}; return clean(`${j.date} ${c.suburb || ''} ${c.name || 'job'}`, 60) + ' ' + j.id.slice(0, 4); }
-function publicJob(j) { const o = JSON.parse(JSON.stringify(j)); delete o.synced; o.photos = (o.photos || []).map(({ local, ...p }) => p); return o; }
+function publicJob(j) { const o = JSON.parse(JSON.stringify(j)); delete o.synced; return o; }
 async function syncJob(j) {
-  if (!j.folder) j.folder = folderName(j);
+  if (!j.folderId) { j.folder = folderName(j); j.folderId = await makeFolder(j.folder, await rootId(), { zsjob: j.id }); await saveLocal(j); }
+  if (!j.photosId) { j.photosId = await makeFolder('Photos', j.folderId); await saveLocal(j); }
   for (const p of j.photos) {
     if (p.uploaded) continue;
     const b = await getBlob(p.pid); if (!b) continue;
-    await upload(jobPath(j, 'Photos/' + p.name), b, 'image/jpeg');
+    p.fileId = await putFile({ name: p.name, parent: j.photosId, blob: b, mime: 'image/jpeg' });
     p.uploaded = true; await saveLocal(j);
   }
-  await upload(jobPath(j, 'job.json'), new Blob([JSON.stringify(publicJob(j), null, 1)], { type: 'application/json' }), 'application/json');
+  j.jsonId = await putFile({ name: 'job.json', parent: j.folderId, mime: 'application/json', fileId: j.jsonId, props: { zsjson: '1' },
+    blob: new Blob([JSON.stringify(publicJob(j), null, 1)], { type: 'application/json' }) });
   j.synced = true; await saveLocal(j);
 }
 async function syncAll() {
-  if (syncing || !signedIn() || !navigator.onLine) { updateSync(); return; }
+  if (syncing || !connected() || !navigator.onLine) { updateSync(); return; }
   syncing = true; updateSync();
-  try {
-    for (const j of (await allLocal()).filter((x) => !x.synced)) { await syncJob(j); }
-    flash = '';
-  } catch (e) { flash = e.code === 'signin' ? 'Sign in to OneDrive again to keep uploading.' : 'Upload paused. It will try again shortly.'; }
+  try { for (const j of (await allLocal()).filter((x) => !x.synced)) await syncJob(j); if (/^(Connect Google Drive again|Upload paused)/.test(flash)) flash = ''; }
+  catch (e) { flash = e.code === 'signin' ? 'Connect Google Drive again to keep uploading.' : 'Upload paused. It will try again shortly.'; }
   syncing = false; await refresh(); updateSync();
 }
-async function pullFromOneDrive(statusEl) {
+async function pullFromDrive(statusEl) {
   const set = (t, c = 'status') => { const el = $('#setStatus') || statusEl; if (el) { el.textContent = t; el.className = c; } };
   try {
-    set('Checking OneDrive…');
-    const r = await graph(itemUrl(CFG.jobsFolder, '/children?$select=name,folder&$top=999'));
-    if (r.status === 404) { set('No jobs in OneDrive yet.', 'status ok'); return; }
-    if (!r.ok) throw new Error();
-    const folders = (await r.json()).value.filter((x) => x.folder);
+    set('Checking Google Drive…');
+    const root = await rootId();
+    const folders = await findFiles(`'${root}' in parents and mimeType='${FOLDER}' and trashed=false`);
     const local = await allLocal(); let added = 0, updated = 0;
     for (const f of folders) {
-      let remote; try { remote = JSON.parse(await (await download(`${CFG.jobsFolder}/${f.name}/job.json`)).text()); } catch (e) { continue; }
+      const js = await findFiles(`'${f.id}' in parents and name='job.json' and trashed=false`); if (!js.length) continue;
+      let remote; try { remote = JSON.parse(await (await getFile(js[0].id)).text()); } catch (e) { continue; }
       if (!remote || !remote.id) continue;
       const mine = local.find((x) => x.id === remote.id);
       if (mine && (!mine.synced || (mine.updatedAt || 0) >= (remote.updatedAt || 0))) continue;
-      remote.folder = f.name; remote.synced = true; remote.photos = (remote.photos || []).map((p) => Object.assign(p, { uploaded: true }));
+      Object.assign(remote, { folder: f.name, folderId: f.id, jsonId: js[0].id, synced: true });
+      remote.photos = (remote.photos || []).map((p) => Object.assign(p, { uploaded: true }));
       await saveLocal(remote); mine ? updated++ : added++;
     }
-    await refresh(); statusEl = $('#setStatus') || statusEl;
+    await refresh();
     set(`Done: ${added} new job${added === 1 ? '' : 's'}, ${updated} updated.`, 'status ok');
-  } catch (e) { set(e.code === 'signin' ? 'Sign in to OneDrive first.' : "Couldn't reach OneDrive. Check your connection.", 'status err'); }
+  } catch (e) { set(e.code === 'signin' ? 'Connect Google Drive first.' : "Couldn't reach Google Drive. Check your connection.", 'status err'); }
 }
 function updateSync() {
-  const waiting = jobs.filter((j) => !j.synced).length;
+  const waiting = jobs.filter((j) => !j.synced).length, w = `${waiting} job${waiting === 1 ? '' : 's'}`;
   let t, warn = false;
-  if (!clientId()) { t = 'Not linked to OneDrive yet'; warn = true; }
-  else if (!signedIn()) { t = 'Sign in to OneDrive to back up'; warn = true; }
-  else if (!navigator.onLine) { t = waiting ? `Offline: ${waiting} job${waiting === 1 ? '' : 's'} will upload later` : 'Offline: all jobs on OneDrive'; warn = !!waiting; }
-  else if (syncing) t = 'Uploading to OneDrive…';
-  else if (waiting) { t = `${waiting} job${waiting === 1 ? '' : 's'} waiting to upload`; warn = true; }
-  else t = 'All jobs saved to OneDrive';
+  if (!clientId()) { t = 'Google Drive not set up yet'; warn = true; }
+  else if (!everConnected()) { t = 'Connect Google Drive to back up'; warn = true; }
+  else if (!navigator.onLine) { t = waiting ? `Offline: ${w} will upload later` : 'Offline · all jobs on Google Drive'; warn = !!waiting; }
+  else if (syncing) t = 'Uploading to Google Drive…';
+  else if (waiting) { t = connected() ? `${w} waiting to upload` : `${w} waiting · tap Connect`; warn = true; }
+  else t = 'All jobs saved to Google Drive';
   syncState.textContent = t; syncState.className = 'sub' + (warn ? ' warn' : '');
 }
 
@@ -190,14 +191,14 @@ async function shrink(file) {
 }
 async function photoBlob(j, p) {
   let b = await getBlob(p.pid);
-  if (!b && p.uploaded && signedIn() && navigator.onLine && j.folder) { b = await download(jobPath(j, 'Photos/' + p.name)); await putBlob(p.pid, b); }
+  if (!b && p.uploaded && p.fileId && connected() && navigator.onLine) { b = await getFile(p.fileId); await putBlob(p.pid, b); }
   return b;
 }
 async function fillPhotos(j) {
   for (const el of app.querySelectorAll('img[data-pid]')) {
     const p = j.photos.find((x) => x.pid === el.dataset.pid); if (!p) continue;
     if (urlCache.has(p.pid)) { el.src = urlCache.get(p.pid); continue; }
-    try { const b = await photoBlob(j, p); if (b) { const u = URL.createObjectURL(b); urlCache.set(p.pid, u); el.src = u; } else el.alt = 'Photo is in OneDrive'; } catch (e) { el.alt = 'Photo is in OneDrive'; }
+    try { const b = await photoBlob(j, p); if (b) { const u = URL.createObjectURL(b); urlCache.set(p.pid, u); el.src = u; } else el.alt = 'Photo is in Google Drive'; } catch (e) { el.alt = 'Photo is in Google Drive'; }
   }
 }
 async function addPhotos(input) {
@@ -238,7 +239,8 @@ function renderList() {
     .sort((a, b) => (b.date || '').localeCompare(a.date || '') || b.updatedAt - a.updatedAt);
   let h = '';
   if (flash) h += `<div class="banner"><b>${esc(flash)}</b></div>`;
-  if (!clientId() || !signedIn()) h += `<div class="banner"><b>${clientId() ? 'Sign in to OneDrive so your jobs are backed up.' : 'Link the app to OneDrive to back up your jobs.'}</b><span class="note">Jobs are saved on this phone until then.</span><div class="row"><button class="btn sun" type="button" data-act="${clientId() ? 'signin' : 'settings'}">${clientId() ? 'Sign in to OneDrive' : 'Set up OneDrive'}</button></div></div>`;
+  const waitingN = jobs.filter((j) => !j.synced).length;
+  if (!clientId() || !everConnected() || (waitingN && !connected() && navigator.onLine)) h += `<div class="banner"><b>${!clientId() ? 'Set up Google Drive to back up your jobs.' : !everConnected() ? 'Connect Google Drive so your jobs are backed up.' : `${waitingN} job${waitingN === 1 ? ' is' : 's are'} waiting to upload.`}</b><span class="note">Jobs are saved on this phone until then.</span><div class="row"><button class="btn sun" type="button" data-act="${clientId() ? 'signin' : 'settings'}">${clientId() ? 'Connect Google Drive' : 'Set up Google Drive'}</button></div></div>`;
   h += `<div class="row between"><h1 style="font-size:26px">Jobs</h1><button class="btn sun" type="button" data-act="new">+ New job</button></div>
   <input class="search" id="q" type="search" placeholder="Search name, suburb, model or serial" value="${esc(query)}" aria-label="Search jobs">
   <div class="chips" role="group" aria-label="Filter by status">${['All', ...STATUSES].map((s) => `<button type="button" class="chip" data-filter="${s}" aria-pressed="${filter === s}">${s}</button>`).join('')}</div>`;
@@ -246,7 +248,7 @@ function renderList() {
   else if (!list.length) h += `<div class="card"><p class="note">No jobs match that search.</p></div>`;
   else h += list.map((j) => `<button type="button" class="job" data-open="${esc(j.id)}"><span class="n">${esc(title(j))}</span><span class="pill st-${esc(j.status)}">${esc(j.status)}</span>
     <span class="m">${esc(fmtDate(j.date))}${j.customer?.suburb ? ' · ' + esc(j.customer.suburb) : ''} · ${(j.units || []).length} unit${(j.units || []).length === 1 ? '' : 's'} · ${pc(j)} photo${pc(j) === 1 ? '' : 's'}</span>
-    <span class="m">${esc(j.service || '')} · <span class="cloud ${j.synced ? 'ok' : 'wait'}">${j.synced ? 'On OneDrive' : 'Waiting to upload'}</span></span></button>`).join('');
+    <span class="m">${esc(j.service || '')} · <span class="cloud ${j.synced ? 'ok' : 'wait'}">${j.synced ? 'On Google Drive' : 'Waiting to upload'}</span></span></button>`).join('');
   app.innerHTML = h;
   const qi = $('#q'); qi.addEventListener('input', () => { query = qi.value; const pos = qi.selectionStart; renderList(); const n = $('#q'); n.focus(); try { n.setSelectionRange(pos, pos); } catch (e) {} });
 }
@@ -260,17 +262,17 @@ function renderDetail() {
   const photos = ph('Before') + ph('After') + ph('Other');
   app.innerHTML = `
   <div class="card"><div class="row between" style="align-items:flex-start"><h1 style="font-size:24px;overflow-wrap:anywhere">${esc(title(j))}</h1><span class="pill st-${esc(j.status)}">${esc(j.status)}</span></div>
-    ${kv([['Date', fmtDate(j.date)], ['Service', j.service], ['Address', [c.address, c.suburb].filter(Boolean).join(', ')], ['Phone', c.phone], ['Email', c.email], ['Price', j.price ? '$' + String(j.price).replace(/^\$/, '') : ''], ['Payment', [j.paid, j.payMethod].filter(Boolean).join(' · ')], ['OneDrive', j.synced ? `Apps › ZapSquad Jobs › ${CFG.jobsFolder} › ${j.folder}` : 'Waiting to upload']])}
+    ${kv([['Date', fmtDate(j.date)], ['Service', j.service], ['Address', [c.address, c.suburb].filter(Boolean).join(', ')], ['Phone', c.phone], ['Email', c.email], ['Price', j.price ? '$' + String(j.price).replace(/^\$/, '') : ''], ['Payment', [j.paid, j.payMethod].filter(Boolean).join(' · ')], ['Google Drive', j.synced ? `ZapSquad Jobs › ${j.folder}` : 'Waiting to upload']])}
     <div class="row"><button class="btn" type="button" data-act="edit">Edit job</button></div></div>
   <div class="card"><h2>Units (${(j.units || []).length})</h2>${units || '<p class="note">No units added.</p>'}</div>
   <div class="card"><h2>Photos (${pc(j)})</h2>${photos || '<p class="note">No photos yet. Tap Edit job to add before and after photos.</p>'}</div>
   ${(j.workDone || j.issues || j.recommend) ? `<div class="card"><h2>Notes</h2>${kv([['Work done', j.workDone], ['Issues found', j.issues], ['Recommended', j.recommend]])}</div>` : ''}
   <div class="card"><h2>Report</h2>
-    <p class="note">Makes a PDF with every detail and photo, saves it in this job's OneDrive folder, then opens the share sheet so you can email it or save it to Files.</p>
-    <div class="row"><button class="btn" type="button" data-act="pdf">Make PDF report</button><button class="btn ghost" type="button" data-act="link" ${j.synced && j.reportSaved ? '' : 'hidden'}>Copy OneDrive link</button><button class="btn ghost" type="button" data-act="copy">Copy summary</button></div>
+    <p class="note">Makes a PDF with every detail and photo, saves it in this job's Google Drive folder, then opens the share sheet so you can email it or save it to Files.</p>
+    <div class="row"><button class="btn" type="button" data-act="pdf">Make PDF report</button><button class="btn ghost" type="button" data-act="link" ${j.synced && j.reportSaved ? '' : 'hidden'}>Copy Drive link</button><button class="btn ghost" type="button" data-act="copy">Copy summary</button></div>
     <p class="status" id="outStatus" role="status" aria-live="polite"></p>
     <textarea id="sumBox" class="search" style="min-height:140px" readonly hidden aria-label="Job summary"></textarea></div>
-  <div class="card">${view.confirmDel ? `<div class="confirm"><b>Delete this job?</b><span class="note" style="color:var(--bad)">It's removed from this phone${j.folder ? ', and its OneDrive folder goes to the OneDrive recycle bin' : ''}.</span><div class="row"><button class="btn danger" type="button" data-act="delyes">Delete job</button><button class="btn ghost" type="button" data-act="delno">Keep it</button></div></div>` : `<div class="row"><button class="btn danger small" type="button" data-act="del">Delete job</button></div>`}</div>`;
+  <div class="card">${view.confirmDel ? `<div class="confirm"><b>Delete this job?</b><span class="note" style="color:var(--bad)">It's removed from this phone${j.folderId ? ', and its Google Drive folder goes to the Drive bin' : ''}.</span><div class="row"><button class="btn danger" type="button" data-act="delyes">Delete job</button><button class="btn ghost" type="button" data-act="delno">Keep it</button></div></div>` : `<div class="row"><button class="btn danger small" type="button" data-act="del">Delete job</button></div>`}</div>`;
   fillPhotos(j);
 }
 
@@ -299,7 +301,7 @@ function renderEdit() {
     ${sel('Payment', 'paid', j.paid, ['Unpaid', 'Paid', 'Part paid'])}${field('Paid by', 'payMethod', j.payMethod, 'text', 'placeholder="Bank transfer, card, cash"')}</div></div>
   <div class="card"><h2>Units</h2>${units}<div class="row"><button class="btn ghost" type="button" data-act="addunit">+ Add another unit</button></div></div>
   <div class="card"><h2>Photos (${j.photos.length})</h2>
-    <p class="note">Photos are kept on this phone and uploaded to OneDrive when you have signal. Shoot before and after from the same angle.</p>
+    <p class="note">Photos are kept on this phone and uploaded to Google Drive when you have signal. Shoot before and after from the same angle.</p>
     ${unitPick}
     <div class="addph">${['Before', 'After', 'Other'].map((t) => `<label class="${t}">+ ${t}<input type="file" data-tag="${t}" accept="image/*" multiple aria-label="Add ${t} photos"></label>`).join('')}</div>
     <p class="status" id="phStatus" role="status" aria-live="polite"></p>
@@ -319,22 +321,24 @@ function markDirty() { dirty = true; const s = $('#saveStatus'); if (s && !s.tex
 
 function renderSettings() {
   setBar(true, 'Done');
-  let acct = ''; try { acct = JSON.parse(store.get('zs.account') || 'null')?.name || ''; } catch (e) {}
+  const email = store.get('zs.gemail') || '';
   app.innerHTML = `
-  <div class="card"><h2>OneDrive</h2>
-    ${!clientId() ? `<p class="note">Paste the Application (client) ID from your Microsoft app registration. The setup steps are in the README on GitHub.</p>
-      <label class="f">Application (client) ID<input id="cid" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="00000000-0000-0000-0000-000000000000"></label>
-      <div class="row"><button class="btn" type="button" data-act="savecid">Save ID</button></div>`
-    : signedIn() ? `<p>Signed in${acct ? ' as <b>' + esc(acct) + '</b>' : ''}. Jobs save to <b>OneDrive › Apps › ZapSquad Jobs › ${esc(CFG.jobsFolder)}</b>.</p>
-      <div class="row"><button class="btn ghost" type="button" data-act="pull">Load jobs from OneDrive</button><button class="btn ghost" type="button" data-act="syncnow">Upload now</button></div>
+  ${flash ? `<div class="banner"><b>${esc(flash)}</b></div>` : ''}
+  <div class="card"><h2>Google Drive</h2>
+    ${!clientId() ? `<p class="note">Paste the OAuth Client ID from your Google Cloud project. The setup steps are in the README on GitHub.</p>
+      <label class="f">Client ID<input id="cid" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="1234567890-abc123.apps.googleusercontent.com"></label>
+      <div class="row"><button class="btn" type="button" data-act="savecid">Save Client ID</button></div>`
+    : everConnected() ? `<p>${email ? 'Connected as <b>' + esc(email) + '</b>. ' : ''}Jobs save to the <b>ZapSquad Jobs</b> folder in your Google Drive.</p>
+      ${connected() ? '' : `<p class="note">Google keeps the app connected for about an hour at a time. Tap Connect to upload or load jobs.</p><div class="row"><button class="btn sun" type="button" data-act="signin">Connect Google Drive</button></div>`}
+      <div class="row"><button class="btn ghost" type="button" data-act="pull">Load jobs from Google Drive</button><button class="btn ghost" type="button" data-act="syncnow">Upload now</button></div>
       <p class="status" id="setStatus" role="status" aria-live="polite"></p>
-      <div class="row"><button class="btn danger small" type="button" data-act="signout">Sign out</button></div>`
-    : `<p class="note">Sign in with the Microsoft account that has your OneDrive. The app can only see its own folder (Apps › ZapSquad Jobs), not the rest of your OneDrive.</p>
-      <div class="row"><button class="btn sun" type="button" data-act="signin">Sign in to OneDrive</button></div>`}
-    ${clientId() && !CFG.clientId ? `<p class="note">App ID saved on this device only. <button class="btn ghost small" type="button" data-act="clearcid">Change ID</button></p>` : ''}
-    <p class="note">Redirect address to use in your app registration: <code>${esc(REDIRECT)}</code></p></div>
+      <div class="row"><button class="btn danger small" type="button" data-act="signout">Disconnect</button></div>`
+    : `<p class="note">Sign in with your work Gmail account. The app can only see the files it creates itself (a ZapSquad Jobs folder), not the rest of your Google Drive.</p>
+      <div class="row"><button class="btn sun" type="button" data-act="signin">Connect Google Drive</button></div>`}
+    ${clientId() && !CFG.clientId ? `<p class="note">Client ID saved on this device only. <button class="btn ghost small" type="button" data-act="clearcid">Change Client ID</button></p>` : ''}
+    <p class="note">Address to add in Google Cloud (Authorized JavaScript origins: <code>${esc(location.origin)}</code>, Authorized redirect URIs: <code>${esc(REDIRECT)}</code>)</p></div>
   <div class="card"><h2>Phone storage</h2>
-    <p class="note">Photos stay on this phone until they're uploaded. Once a job is on OneDrive you can remove its photos from the phone; they reload from OneDrive when you open the job.</p>
+    <p class="note">Photos stay on this phone until they're uploaded. Once a job is on Google Drive you can remove its photos from the phone; they reload from Google Drive when you open the job.</p>
     <div class="row"><button class="btn ghost" type="button" data-act="free">Free up phone space</button></div>
     <p class="status" id="freeStatus" role="status" aria-live="polite"></p></div>`;
 }
@@ -350,14 +354,14 @@ async function saveJob() {
   if (busy) return;
   const j = JSON.parse(JSON.stringify(draft)); j.updatedAt = Date.now(); j.synced = false;
   const old = jobs.find((x) => x.id === j.id);
-  for (const p of old?.photos || []) if (!j.photos.some((q) => q.pid === p.pid)) { delBlob(p.pid).catch(() => {}); if (p.uploaded && j.folder && signedIn()) graph(itemUrl(jobPath(j, 'Photos/' + p.name)), { method: 'DELETE' }).catch(() => {}); }
+  for (const p of old?.photos || []) if (!j.photos.some((q) => q.pid === p.pid)) { delBlob(p.pid).catch(() => {}); if (p.uploaded && p.fileId && connected()) trash(p.fileId).catch(() => {}); }
   await saveLocal(j); dirty = false; await refresh(); go({ name: 'detail', id: j.id }); syncAll();
 }
 async function deleteJob() {
   const j = jobs.find((x) => x.id === view.id); if (!j) return;
-  if (j.folder && j.synced) {
-    try { const r = await graph(itemUrl(jobPath(j)), { method: 'DELETE' }); if (!r.ok && r.status !== 404) throw new Error(); }
-    catch (e) { view.confirmDel = false; renderDetail(); const s = $('#outStatus'); s.textContent = "Couldn't remove it from OneDrive. Check your connection and sign-in, then try again."; s.className = 'status err'; return; }
+  if (j.folderId) {
+    try { await trash(j.folderId); }
+    catch (e) { view.confirmDel = false; renderDetail(); const s = $('#outStatus'); s.textContent = e.code === 'signin' ? 'Connect Google Drive first, then delete the job.' : "Couldn't remove it from Google Drive. Check your connection, then try again."; s.className = 'status err'; return; }
   }
   for (const p of j.photos || []) await delBlob(p.pid).catch(() => {});
   await delLocal(j.id); await refresh(); go({ name: 'list' });
@@ -418,10 +422,10 @@ async function outPDF(btn) {
   try {
     const blob = await makePDF(j, () => missing++);
     const name = `ZapSquad report ${j.date} ${clean(j.customer?.suburb, 30)} ${clean(j.customer?.name, 30)}.pdf`.replace(/\s+/g, ' ');
-    let where = 'not saved to OneDrive (sign in to save it there)';
-    if (signedIn() && navigator.onLine) {
-      try { if (!j.synced) await syncJob(j); await upload(jobPath(j, 'Report.pdf'), blob, 'application/pdf'); j.reportSaved = true; await saveLocal(j); where = "saved in the job's OneDrive folder"; }
-      catch (e) { where = "couldn't be saved to OneDrive just now"; }
+    let where = 'not saved to Google Drive (connect Google Drive to save it there)';
+    if (connected() && navigator.onLine) {
+      try { if (!j.synced || !j.folderId) await syncJob(j); j.reportId = await putFile({ name: 'Report.pdf', parent: j.folderId, blob, mime: 'application/pdf', fileId: j.reportId }); j.reportSaved = true; await saveLocal(j); where = "saved in the job's Google Drive folder"; }
+      catch (e) { where = "couldn't be saved to Google Drive just now"; }
     }
     const file = new File([blob], name, { type: 'application/pdf' });
     if (navigator.canShare && navigator.canShare({ files: [file] })) {
@@ -439,11 +443,13 @@ async function outPDF(btn) {
 async function copyLink() {
   const j = jobs.find((x) => x.id === view.id), s = $('#outStatus');
   try {
-    const r = await graph(itemUrl(jobPath(j, 'Report.pdf'), '/createLink'), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ type: 'view', scope: 'anonymous' }) });
-    if (!r.ok) throw new Error(); const link = (await r.json()).link.webUrl;
+    if (!j.reportId) throw new Error();
+    const r = await gd(`${API}/files/${j.reportId}/permissions?fields=id`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ role: 'reader', type: 'anyone' }) });
+    if (!r.ok) throw new Error();
+    const m = await gd(`${API}/files/${j.reportId}?fields=webViewLink`); if (!m.ok) throw new Error(); const link = (await m.json()).webViewLink;
     try { await navigator.clipboard.writeText(link); s.textContent = 'View-only link to the report copied. Anyone with the link can open it.'; s.className = 'status ok'; }
     catch (e) { const box = $('#sumBox'); box.hidden = false; box.value = link; box.select(); s.textContent = 'Copy the link below.'; s.className = 'status'; }
-  } catch (e) { s.textContent = "Couldn't make a link. Make the PDF report first, while signed in."; s.className = 'status err'; }
+  } catch (e) { s.textContent = "Couldn't make a link. Make the PDF report first, while connected to Google Drive."; s.className = 'status err'; }
 }
 async function copySummary() {
   const j = jobs.find((x) => x.id === view.id), s = $('#outStatus'), t = summaryText(j);
@@ -453,7 +459,7 @@ async function copySummary() {
 async function freeSpace() {
   const s = $('#freeStatus'); let n = 0;
   for (const j of await allLocal()) { if (!j.synced) continue; for (const p of j.photos || []) if (p.uploaded && await getBlob(p.pid)) { await delBlob(p.pid); urlCache.delete(p.pid); n++; } }
-  s.textContent = `Removed ${n} uploaded photo${n === 1 ? '' : 's'} from this phone. They're still in OneDrive.`; s.className = 'status ok';
+  s.textContent = `Removed ${n} uploaded photo${n === 1 ? '' : 's'} from this phone. They're still in Google Drive.`; s.className = 'status ok';
 }
 
 /* ───────── events ───────── */
@@ -476,12 +482,12 @@ app.addEventListener('click', async (e) => {
     case 'del': view.confirmDel = true; renderDetail(); break;
     case 'delno': view.confirmDel = false; renderDetail(); break;
     case 'delyes': deleteJob(); break;
-    case 'signin': signIn(); break;
-    case 'signout': signOut(); break;
+    case 'signin': connect(); break;
+    case 'signout': disconnect(); break;
     case 'settings': go({ name: 'settings' }); break;
-    case 'savecid': { const v = ($('#cid').value || '').trim(); if (/^[0-9a-f-]{36}$/i.test(v)) { store.set('zs.clientId', v); renderSettings(); updateSync(); } else { $('#cid').setAttribute('aria-invalid', 'true'); $('#cid').focus(); } break; }
-    case 'clearcid': store.del('zs.clientId'); signOut(); renderSettings(); break;
-    case 'pull': pullFromOneDrive($('#setStatus')); break;
+    case 'savecid': { const v = ($('#cid').value || '').trim(); if (/\.apps\.googleusercontent\.com$/.test(v)) { store.set('zs.clientId', v); renderSettings(); updateSync(); } else { $('#cid').setAttribute('aria-invalid', 'true'); $('#cid').focus(); } break; }
+    case 'clearcid': store.del('zs.clientId'); disconnect(); renderSettings(); break;
+    case 'pull': pullFromDrive($('#setStatus')); break;
     case 'syncnow': await syncAll(); { const s = $('#setStatus'); if (s) { s.textContent = flash || 'Up to date.'; s.className = flash ? 'status err' : 'status ok'; } } break;
     case 'free': freeSpace(); break;
   }
@@ -493,10 +499,10 @@ document.addEventListener('visibilitychange', () => { if (document.visibilitySta
 /* ───────── start ───────── */
 (async () => {
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
-  await finishSignIn();
+  finishConnect();
   jobs = await allLocal(); render(); updateSync();
-  if (signedIn() && navigator.onLine) {
-    try { const r = await graph('/me?$select=displayName'); if (r.ok) store.set('zs.account', JSON.stringify({ name: (await r.json()).displayName || '' })); } catch (e) {}
+  if (connected() && navigator.onLine) {
+    try { const r = await gd(`${API}/about?fields=user(emailAddress,displayName)`); if (r.ok) { const u = (await r.json()).user || {}; store.set('zs.gemail', u.emailAddress || ''); store.set('zs.gname', u.displayName || ''); } } catch (e) {}
     syncAll();
   }
 })();

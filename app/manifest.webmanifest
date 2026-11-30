@@ -1,7 +1,7 @@
 {
   "name": "ZapSquad Jobs",
   "short_name": "ZS Jobs",
-  "description": "Job records, unit details and before and after photos for ZapSquad, saved to OneDrive.",
+  "description": "Job records, unit details and before and after photos for ZapSquad, saved to Google Drive.",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
