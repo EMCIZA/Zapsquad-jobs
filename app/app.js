@@ -8,7 +8,7 @@ const BIZ = { name: 'ZapSquad', phone: '0458 003 405', email: 'Info@zapsquad.com
 const SERVICES = ['Basic clean', 'Standard clean', 'Deep clean', 'Aircon service check', 'Aircon installation', 'Electrical work', 'Smoke alarms', 'Other'];
 const STATUSES = ['Booked', 'Done', 'Follow-up'];
 const SUBURBS = ['Kurwongbah', 'Petrie', 'Kallangur', 'Murrumba Downs', 'Griffin', 'North Lakes', 'Dakabin', 'Narangba', 'Lawnton', 'Strathpine', 'Brendale', 'Mango Hill'];
-const VERSION = '1.6 (checklist)';
+const VERSION = '1.6.1 (checklist)';
 const SCOPE = 'https://www.googleapis.com/auth/drive.file';
 const REDIRECT = CFG.redirectUri || (location.origin + location.pathname.replace(/index\.html$/, ''));
 
@@ -292,6 +292,7 @@ function chkHTML(j, u) {
 /* ───────── unit QR stickers: a public page per unit with its service history ───────── */
 const PUBLIC_BASE = REDIRECT.replace(/[^/]*$/, '') + 'u/?id=';
 const unitUrl = (id) => PUBLIC_BASE + encodeURIComponent(id);
+const previewUrl = (id) => location.origin + location.pathname.replace(/[^/]*$/, '') + 'u/?id=' + encodeURIComponent(id) + '&from=app'; // shows a Back bar on the customer page; QR stickers never include it
 const MONTHS = ['6', '12', '18', '24'];
 function addMonths(ds, m) { const [y, mo, d] = String(ds || today()).split('-').map(Number); const t = new Date(y, mo - 1 + Number(m || 12), 1); const last = new Date(t.getFullYear(), t.getMonth() + 1, 0).getDate(); t.setDate(Math.min(d || 1, last)); return `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}-${String(t.getDate()).padStart(2, '0')}`; }
 const nextDue = (j, u) => addMonths(j.date, u.nextMonths || 12);
@@ -400,7 +401,7 @@ async function showSticker(id, label) {
       <p class="note">For <b>${esc(label)}</b>. Print it, stick it on the side of the indoor unit, and the customer can scan it any time.</p>
       <div class="chips" role="group" aria-label="Label size">${Object.entries(FORMATS).map(([k, v]) => `<button type="button" class="chip" data-fmt="${k}" aria-pressed="${k === fmt}">${v.name}</button>`).join('')}</div>
       <div class="lbl-prev"><img alt="QR sticker preview" src="${cv.toDataURL('image/png')}"></div>
-      <div class="row"><button class="btn" type="button" data-share>Print or share</button><button class="btn ghost" type="button" data-save>Save image</button><a class="btn ghost" href="${esc(url)}" target="_blank" rel="noopener">Open customer page</a></div>
+      <div class="row"><button class="btn" type="button" data-share>Print or share</button><button class="btn ghost" type="button" data-save>Save image</button><a class="btn ghost" href="${esc(previewUrl(id))}" data-cust>Open customer page</a></div>
       <p class="note">Tap <b>Print or share</b> and choose your label printer's app. Or tap <b>Save image</b>, choose <b>Save Image</b> to put it in Photos, and print it from there in the printer app. You can also press and hold the sticker above to save it. The page goes live once the job is saved and uploaded.</p>
       <p class="status" id="stStatus" role="status" aria-live="polite"></p></div>`;
     const share = (forSave) => cv.toBlob(async (b) => {
@@ -498,7 +499,7 @@ function renderUnit() {
   <div class="card"><h1 style="font-size:24px;overflow-wrap:anywhere">${esc(e.label)}</h1>
     <div class="duebox due-${dc}"><span>Next service due · ${dt}</span><b>${esc(fmtDate(e.due))}</b></div>
     ${kv([['Customer', c.name], ['Address', [c.address, c.suburb].filter(Boolean).join(', ')], ['Phone', c.phone], ['Brand', u.brand], ['Indoor model', u.indoorModel], ['Indoor serial', u.indoorSerial], ['Outdoor model', u.outdoorModel], ['Outdoor serial', u.outdoorSerial]])}
-    <div class="row"><button class="btn" type="button" data-act="logsvc">+ Log a service</button><button class="btn ghost small" type="button" data-ustick>Print sticker</button><a class="btn ghost small" href="${esc(unitUrl(e.id))}" target="_blank" rel="noopener">Customer page</a></div>
+    <div class="row"><button class="btn" type="button" data-act="logsvc">+ Log a service</button><button class="btn ghost small" type="button" data-ustick>Print sticker</button><a class="btn ghost small" href="${esc(previewUrl(e.id))}" data-cust>Customer page</a></div>
     <p class="note">The customer page shows the last service only. This log, your private notes and the customer's details stay with you.</p></div>
   <div class="card"><h2>Service log (${e.entries.length})</h2>${log}</div>`;
   for (const { j } of e.entries) fillPhotos(j);
@@ -639,7 +640,8 @@ function openDraft(id, restored) {
 }
 const whenSaved = (t) => new Date(t).toLocaleString('en-AU', { weekday: 'short', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' });
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') saveDraftNow(); });
-window.addEventListener('pagehide', saveDraftNow); window.addEventListener('blur', saveDraftNow);
+window.addEventListener('pagehide', saveDraftNow);
+document.addEventListener('click', (e) => { if (e.target.closest('a[data-cust]')) { saveDraftNow(); if (view.name !== 'edit') store.set('zs.returnTo', JSON.stringify({ name: view.name, id: view.id })); } }, true); window.addEventListener('blur', saveDraftNow);
 
 /* ───────── views ───────── */
 let jobs = [], view = { name: 'list' }, draft = null, dirty = false, busy = 0, filter = 'All', query = '';
@@ -692,7 +694,7 @@ function renderDetail() {
   const j = jobs.find((x) => x.id === view.id); if (!j) { go({ name: 'list' }); return; }
   setBar(true, 'Jobs'); const c = j.customer || {};
   const units = (j.units || []).map((u, i) => `<div class="unit"><h3 style="font-size:16px">Unit ${i + 1}${u.room ? ' · ' + esc(u.room) : ''}</h3>${kv([['Brand', u.brand], ['Indoor model', u.indoorModel], ['Indoor serial', u.indoorSerial], ['Outdoor model', u.outdoorModel], ['Outdoor serial', u.outdoorSerial], ['Comments', u.notes], ['My notes (private)', u.privNotes], ['Next service due', fmtDate(nextDue(j, u))]]) || '<p class="note">No details.</p>'}${chkHTML(j, u)}
-    <div class="qrrow">${u.recId ? `<span class="qrok">QR sticker ✓</span><button class="btn ghost small" type="button" data-sticker="${i}">Print sticker</button><a class="btn ghost small" href="${esc(unitUrl(u.recId))}" target="_blank" rel="noopener">Customer page</a>` : `<button class="btn ghost small" type="button" data-mkqr="${i}">Make QR sticker</button>`}</div></div>`).join('');
+    <div class="qrrow">${u.recId ? `<span class="qrok">QR sticker ✓</span><button class="btn ghost small" type="button" data-sticker="${i}">Print sticker</button><a class="btn ghost small" href="${esc(previewUrl(u.recId))}" data-cust>Customer page</a>` : `<button class="btn ghost small" type="button" data-mkqr="${i}">Make QR sticker</button>`}</div></div>`).join('');
   const ph = (t) => { const ps = (j.photos || []).filter((p) => p.tag === t); return ps.length ? `<h3 style="font-size:16px">${t} (${ps.length})</h3><div class="ph-grid">${ps.map((p) => `<figure class="ph"><img data-pid="${esc(p.pid)}" alt="${esc(t)} photo">${p.unit ? `<span class="u">Unit ${esc(p.unit)}</span>` : ''}${p.uploaded ? '' : '<span class="c">Not uploaded</span>'}</figure>`).join('')}</div>` : ''; };
   const photos = ph('Before') + ph('After') + ph('Other');
   app.innerHTML = `
@@ -995,7 +997,8 @@ document.addEventListener('visibilitychange', () => { if (document.visibilitySta
 (async () => {
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
   finishConnect();
-  jobs = await allLocal(); const od = store.get('zs.openDraft'); if (!(od && openDraft(od, true))) render(); updateSync();
+  jobs = await allLocal(); const od = store.get('zs.openDraft'), rt = store.get('zs.returnTo'); store.del('zs.returnTo');
+  if (!(od && openDraft(od, true))) { let r = null; try { r = JSON.parse(rt || 'null'); } catch (e) {} if (r && (r.name === 'detail' ? jobs.some((j) => j.id === r.id) : r.name === 'unit')) { view = r; if (r.name === 'unit') tab = 'units'; } render(); } updateSync();
   if (connected() && navigator.onLine) {
     try { const r = await gd(`${API}/about?fields=user(emailAddress,displayName)`); if (r.ok) { const u = (await r.json()).user || {}; store.set('zs.gemail', u.emailAddress || ''); store.set('zs.gname', u.displayName || ''); } } catch (e) {}
     syncAll();
