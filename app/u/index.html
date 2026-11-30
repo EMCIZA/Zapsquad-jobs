@@ -106,8 +106,8 @@
         ${due ? `<div class="due ${cls}"><span class="lbl">Next service due · ${state}</span><span class="when">${esc(fmt(rec.nextDue, { month: 'long', year: 'numeric' }))}</span></div>` : ''}
         <div class="btns"><a class="btn sun" href="${esc(book)}">Book next service</a><a class="btn ghost" href="tel:${BIZ.tel}">Call ${BIZ.phone}</a></div>
         ${details.length ? `<dl>${details.map((d) => `<dt>${d[0]}</dt><dd>${esc(d[1])}</dd>`).join('')}</dl>` : ''}</section>
-      ${last ? `<section class="card"><h2>Latest service</h2>${svcBlock(last)}
-        ${svcs.length > 1 ? `<details><summary>Earlier services (${svcs.length - 1})</summary>${svcs.slice(1).map(svcBlock).join('<hr style="border:0;border-top:1px solid var(--line);margin:6px 0">')}</details>` : ''}</section>` : ''}
+      ${last ? `<section class="card"><h2>Last service</h2>${svcBlock(last)}
+        ${rec.count > 1 ? `<p class="muted">Looked after by ZapSquad ${rec.count} times since ${esc(fmt(rec.since, { month: 'long', year: 'numeric' }))}.</p>` : ''}</section>` : ''}
       <section class="card"><h2>Keeping your aircon healthy</h2><ul>
         <li>Clean the filters every 2–4 weeks when you're using it a lot. Rinse them in lukewarm water and let them dry in the shade.</li>
         <li>Keep about half a metre clear around the outdoor unit, free of plants, leaves and stored items.</li>

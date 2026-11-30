@@ -8,7 +8,7 @@ const BIZ = { name: 'ZapSquad', phone: '0458 003 405', email: 'Info@zapsquad.com
 const SERVICES = ['Aircon clean (basic)', 'Aircon clean (major)', 'Aircon service check', 'Aircon installation', 'Electrical work', 'Smoke alarms', 'Other'];
 const STATUSES = ['Booked', 'Done', 'Follow-up'];
 const SUBURBS = ['Kurwongbah', 'Petrie', 'Kallangur', 'Murrumba Downs', 'Griffin', 'North Lakes', 'Dakabin', 'Narangba', 'Lawnton', 'Strathpine', 'Brendale', 'Mango Hill'];
-const VERSION = '1.4.1 (QR stickers)';
+const VERSION = '1.5 (unit log)';
 const SCOPE = 'https://www.googleapis.com/auth/drive.file';
 const REDIRECT = CFG.redirectUri || (location.origin + location.pathname.replace(/index\.html$/, ''));
 
@@ -163,15 +163,17 @@ function buildRecord(recId, all) {
   return { v: 1, id: recId, updated: new Date().toISOString(),
     unit: { room: lu.room || '', brand: lu.brand || '', indoorModel: lu.indoorModel || '', indoorSerial: lu.indoorSerial || '', outdoorModel: lu.outdoorModel || '', outdoorSerial: lu.outdoorSerial || '' },
     nextDue: nextDue(lj, lu),
-    services: hist.map(({ j, u, i }) => ({ date: j.date, service: j.service || '', workDone: j.workDone || '', found: [u.notes, j.issues].filter(Boolean).join('\n'), recommend: j.recommend || '',
+    count: hist.length, since: hist[hist.length - 1].j.date,
+    services: hist.slice(0, 1).map(({ j, u, i }) => ({ date: j.date, service: j.service || '', workDone: j.workDone || '', found: [u.notes, j.issues].filter(Boolean).join('\n'), recommend: j.recommend || '',
       photos: unitPhotos(j, i).filter((p) => p.fileId && p.shared).map((p) => ({ tag: p.tag, id: p.fileId })) })) };
 }
 async function publishUnit(recId) {
   const all = await allLocal();
+  const latest = buildRecord(recId, all), lastDate = latest && latest.services[0] && latest.services[0].date;
   for (const j of all) {
     let changed = false;
     for (const [i, u] of (j.units || []).entries()) {
-      if (u.recId !== recId) continue;
+      if (u.recId !== recId || j.date !== lastDate) continue;
       for (const p of unitPhotos(j, i)) if (p.fileId && !p.shared) { await makePublic(p.fileId); p.shared = true; changed = true; }
     }
     if (changed) await saveLocal(j);
@@ -251,7 +253,7 @@ function alertBox(msg) { const ov = document.createElement('div'); ov.className 
 
 /* scan an existing sticker to bring a unit's details into this job */
 function idFromText(t) { const m = /[?&]id=([\w-]{10,})/.exec(String(t || '')); return m ? decodeURIComponent(m[1]) : ''; }
-async function scanSticker(i) {
+async function scanSticker(onId) {
   try { await loadScript('lib/jsQR.js'); } catch (e) { alertBox('The scanner needs signal the first time. Try again with signal.'); return; }
   const ov = document.createElement('div'); ov.className = 'overlay'; ov.setAttribute('role', 'dialog'); ov.setAttribute('aria-label', 'Scan QR sticker');
   ov.innerHTML = `<div class="sheet"><div class="row between"><h2>Scan sticker</h2><button class="btn ghost small" type="button" data-x>Cancel</button></div>
@@ -263,7 +265,7 @@ async function scanSticker(i) {
   let stream = null, done = false;
   const stop = () => { done = true; if (stream) stream.getTracks().forEach((t) => t.stop()); ov.remove(); };
   const tryImage = (src, w, h) => { const s = Math.min(1, 900 / Math.max(w, h)); cv.width = Math.round(w * s); cv.height = Math.round(h * s); g.drawImage(src, 0, 0, cv.width, cv.height); const d = g.getImageData(0, 0, cv.width, cv.height); const r = window.jsQR(d.data, d.width, d.height); return r && r.data; };
-  const found = (text) => { const id = idFromText(text); if (!id) { note.textContent = "That QR code isn't a ZapSquad unit sticker."; note.className = 'status err'; return false; } stop(); linkUnit(i, id); return true; };
+  const found = (text) => { const id = idFromText(text); if (!id) { note.textContent = "That QR code isn't a ZapSquad unit sticker."; note.className = 'status err'; return false; } stop(); onId(id); return true; };
   ov.addEventListener('click', (e) => { if (e.target === ov || e.target.closest('[data-x]')) stop(); });
   ov.querySelector('input[type=file]').addEventListener('change', async (e) => {
     const f = e.target.files[0]; if (!f) return;
@@ -286,6 +288,63 @@ async function linkUnit(i, id) {
     try { const r = await fetch(`${API}/files/${encodeURIComponent(id)}?alt=media&key=${encodeURIComponent(CFG.apiKey)}`); if (r.ok) { const rec = await r.json(); for (const k of ['room', 'brand', 'indoorModel', 'indoorSerial', 'outdoorModel', 'outdoorSerial']) if (rec.unit && rec.unit[k]) u[k] = rec.unit[k]; } } catch (e) {}
   }
   u.recId = id; view.linked = i; markDirty(); renderEdit();
+}
+
+/* ───────── units: every stickered unit and its service log ───────── */
+let tab = 'jobs', unitFilter = 'All', uquery = '';
+function unitIndex() {
+  const m = new Map(), now = today();
+  for (const j of jobs) (j.units || []).forEach((u, i) => { if (!u.recId) return; if (!m.has(u.recId)) m.set(u.recId, { id: u.recId, entries: [] }); m.get(u.recId).entries.push({ j, u, i }); });
+  for (const e of m.values()) {
+    e.entries.sort((a, b) => (b.j.date || '').localeCompare(a.j.date || '') || (b.j.updatedAt || 0) - (a.j.updatedAt || 0));
+    e.last = e.entries.find((x) => (x.j.date || '') <= now) || e.entries[e.entries.length - 1];
+    e.due = nextDue(e.last.j, e.last.u); e.label = unitLabel(e.last.u, e.last.i); e.cust = e.last.j.customer || {};
+    e.done = e.entries.filter((x) => (x.j.date || '') <= now).length;
+  }
+  return [...m.values()];
+}
+function dueState(ds) { const [y, m, d] = String(ds).split('-').map(Number); const t = new Date(y, m - 1, d), n = new Date(); n.setHours(0, 0, 0, 0); const days = Math.round((t - n) / 864e5); return days < 0 ? ['over', 'Overdue'] : days <= 45 ? ['soon', 'Due soon'] : ['ok', 'Not due yet']; }
+function unitsBody() {
+  const all = unitIndex(), q = uquery.trim().toLowerCase();
+  const list = all.filter((e) => (unitFilter === 'All' || (unitFilter === 'Due soon' && dueState(e.due)[0] === 'soon') || (unitFilter === 'Overdue' && dueState(e.due)[0] === 'over'))
+    && (!q || [e.label, e.cust.name, e.cust.suburb, e.cust.address, e.cust.phone, e.last.u.indoorModel, e.last.u.indoorSerial, e.last.u.outdoorModel, e.last.u.outdoorSerial].join(' ').toLowerCase().includes(q)))
+    .sort((a, b) => a.due.localeCompare(b.due));
+  let h = `<div class="row between"><h1 style="font-size:26px">Units</h1><button class="btn sun" type="button" data-act="scanunit">Scan a unit</button></div>
+  <input class="search" id="uq" type="search" placeholder="Search customer, suburb, room or model" value="${esc(uquery)}" aria-label="Search units">
+  <div class="chips" role="group" aria-label="Filter by due date">${['All', 'Due soon', 'Overdue'].map((s) => `<button type="button" class="chip" data-ufilter="${s}" aria-pressed="${unitFilter === s}">${s}</button>`).join('')}</div>`;
+  if (!all.length) h += `<div class="card empty"><h2>No units with stickers yet</h2><p class="note">When you tap Make QR sticker on a unit, it shows up here with its full service log and next service date.</p></div>`;
+  else if (!list.length) h += `<div class="card"><p class="note">No units match.</p></div>`;
+  else h += list.map((e) => { const [c, t] = dueState(e.due); return `<button type="button" class="job" data-unit="${esc(e.id)}"><span class="n">${esc(e.label)}</span><span class="pill due-${c}">${t}</span>
+    <span class="m">${esc(e.cust.name || 'Unnamed customer')}${e.cust.suburb ? ' · ' + esc(e.cust.suburb) : ''}</span>
+    <span class="m">Last service ${esc(fmtDate(e.last.j.date))} · ${e.done} service${e.done === 1 ? '' : 's'} · Next due ${esc(fmtDate(e.due))}</span></button>`; }).join('');
+  return h;
+}
+function renderUnit() {
+  const e = unitIndex().find((x) => x.id === view.id); if (!e) { tab = 'units'; go({ name: 'list' }); return; }
+  setBar(true, 'Units'); const u = e.last.u, c = e.cust, [dc, dt] = dueState(e.due);
+  const log = e.entries.map(({ j, u: x, i }) => { const ps = unitPhotos(j, i); return `<div class="logent"><div class="row between" style="align-items:flex-start"><div><b class="ld">${esc(fmtDate(j.date))}</b><div class="note">${esc(j.service || '')}</div></div><span class="pill st-${esc(j.status)}">${esc(j.status)}</span></div>
+    ${kv([['What I did', j.workDone], ['What I found', [x.notes, j.issues].filter(Boolean).join('\n')], ['Recommended', j.recommend], ['My notes', x.privNotes]]) || '<p class="note">No notes for this service.</p>'}
+    ${ps.length ? `<div class="ph-grid">${ps.map((p) => `<figure class="ph"><img data-pid="${esc(p.pid)}" alt="${esc(p.tag)} photo"><span class="t ${esc(p.tag)}">${esc(p.tag)}</span></figure>`).join('')}</div>` : ''}
+    <div class="row"><button class="btn ghost small" type="button" data-open="${esc(j.id)}">Open job</button></div></div>`; }).join('');
+  app.innerHTML = `
+  <div class="card"><h1 style="font-size:24px;overflow-wrap:anywhere">${esc(e.label)}</h1>
+    <div class="duebox due-${dc}"><span>Next service due · ${dt}</span><b>${esc(fmtDate(e.due))}</b></div>
+    ${kv([['Customer', c.name], ['Address', [c.address, c.suburb].filter(Boolean).join(', ')], ['Phone', c.phone], ['Brand', u.brand], ['Indoor model', u.indoorModel], ['Indoor serial', u.indoorSerial], ['Outdoor model', u.outdoorModel], ['Outdoor serial', u.outdoorSerial]])}
+    <div class="row"><button class="btn" type="button" data-act="logsvc">+ Log a service</button><button class="btn ghost small" type="button" data-ustick>Print sticker</button><a class="btn ghost small" href="${esc(unitUrl(e.id))}" target="_blank" rel="noopener">Customer page</a></div>
+    <p class="note">The customer page shows the last service only. This log, your private notes and the customer's details stay with you.</p></div>
+  <div class="card"><h2>Service log (${e.entries.length})</h2>${log}</div>`;
+  for (const { j } of e.entries) fillPhotos(j);
+}
+function logService(id) {
+  const e = unitIndex().find((x) => x.id === id); if (!e) return;
+  const L = e.last; draft = blankJob(); draft.status = 'Done'; draft.service = L.j.service || draft.service;
+  for (const { j } of [L, ...e.entries]) for (const [k, v] of Object.entries(j.customer || {})) if (v && !draft.customer[k]) draft.customer[k] = v;
+  const u = draft.units[0]; for (const k of ['room', 'brand', 'indoorModel', 'indoorSerial', 'outdoorModel', 'outdoorSerial', 'nextMonths']) if (L.u[k]) u[k] = L.u[k];
+  u.recId = id; dirty = true; view = { name: 'edit', linked: 0 }; saveDraftNow(); renderEdit(); scrollTo(0, 0);
+}
+function scannedFromList(id) {
+  if (unitIndex().some((e) => e.id === id)) { go({ name: 'unit', id }); return; }
+  draft = blankJob(); draft.status = 'Done'; dirty = true; view = { name: 'edit' }; linkUnit(0, id);
 }
 
 /* ───────── sync ───────── */
@@ -438,6 +497,12 @@ function renderList() {
   if (toast) { h += `<p class="status ok" role="status">${esc(toast)}</p>`; toast = ''; }
   const waitingN = jobs.filter((j) => !j.synced).length;
   if (!clientId() || !everConnected() || (waitingN && !connected() && navigator.onLine)) h += `<div class="banner"><b>${!clientId() ? 'Set up Google Drive to back up your jobs.' : !everConnected() ? 'Connect Google Drive so your jobs are backed up.' : `${waitingN} job${waitingN === 1 ? ' is' : 's are'} waiting to upload.`}</b><span class="note">Jobs are saved on this phone until then.</span><div class="row"><button class="btn sun" type="button" data-act="${clientId() ? 'signin' : 'settings'}">${clientId() ? 'Connect Google Drive' : 'Set up Google Drive'}</button></div></div>`;
+  h += `<div class="seg" role="group" aria-label="Show"><button type="button" data-tab="jobs" aria-pressed="${tab === 'jobs'}">Jobs</button><button type="button" data-tab="units" aria-pressed="${tab === 'units'}">Units &amp; due dates</button></div>`;
+  if (tab === 'units') {
+    app.innerHTML = h + unitsBody(); setBar(false);
+    const ui = $('#uq'); ui.addEventListener('input', () => { uquery = ui.value; const pos = ui.selectionStart; renderList(); const n = $('#uq'); n.focus(); try { n.setSelectionRange(pos, pos); } catch (e) {} });
+    return;
+  }
   h += `<div class="row between"><h1 style="font-size:26px">Jobs</h1><button class="btn sun" type="button" data-act="new">+ New job</button></div>
   <input class="search" id="q" type="search" placeholder="Search name, suburb, model or serial" value="${esc(query)}" aria-label="Search jobs">
   <div class="chips" role="group" aria-label="Filter by status">${['All', ...STATUSES].map((s) => `<button type="button" class="chip" data-filter="${s}" aria-pressed="${filter === s}">${s}</button>`).join('')}</div>`;
@@ -458,7 +523,7 @@ function kv(rows) { const r = rows.filter((x) => x[1]); return r.length ? `<dl c
 function renderDetail() {
   const j = jobs.find((x) => x.id === view.id); if (!j) { go({ name: 'list' }); return; }
   setBar(true, 'Jobs'); const c = j.customer || {};
-  const units = (j.units || []).map((u, i) => `<div class="unit"><h3 style="font-size:16px">Unit ${i + 1}${u.room ? ' · ' + esc(u.room) : ''}</h3>${kv([['Brand', u.brand], ['Indoor model', u.indoorModel], ['Indoor serial', u.indoorSerial], ['Outdoor model', u.outdoorModel], ['Outdoor serial', u.outdoorSerial], ['Notes', u.notes], ['Next service due', fmtDate(nextDue(j, u))]]) || '<p class="note">No details.</p>'}
+  const units = (j.units || []).map((u, i) => `<div class="unit"><h3 style="font-size:16px">Unit ${i + 1}${u.room ? ' · ' + esc(u.room) : ''}</h3>${kv([['Brand', u.brand], ['Indoor model', u.indoorModel], ['Indoor serial', u.indoorSerial], ['Outdoor model', u.outdoorModel], ['Outdoor serial', u.outdoorSerial], ['Notes', u.notes], ['My notes (private)', u.privNotes], ['Next service due', fmtDate(nextDue(j, u))]]) || '<p class="note">No details.</p>'}
     <div class="qrrow">${u.recId ? `<span class="qrok">QR sticker ✓</span><button class="btn ghost small" type="button" data-sticker="${i}">Print sticker</button><a class="btn ghost small" href="${esc(unitUrl(u.recId))}" target="_blank" rel="noopener">Customer page</a>` : `<button class="btn ghost small" type="button" data-mkqr="${i}">Make QR sticker</button>`}</div></div>`).join('');
   const ph = (t) => { const ps = (j.photos || []).filter((p) => p.tag === t); return ps.length ? `<h3 style="font-size:16px">${t} (${ps.length})</h3><div class="ph-grid">${ps.map((p) => `<figure class="ph"><img data-pid="${esc(p.pid)}" alt="${esc(t)} photo">${p.unit ? `<span class="u">Unit ${esc(p.unit)}</span>` : ''}${p.uploaded ? '' : '<span class="c">Not uploaded</span>'}</figure>`).join('')}</div>` : ''; };
   const photos = ph('Before') + ph('After') + ph('Other');
@@ -488,6 +553,7 @@ function renderEdit() {
     ${field('Indoor model', `units.${i}.indoorModel`, u.indoorModel, 'text', 'autocapitalize="characters"')}${field('Indoor serial', `units.${i}.indoorSerial`, u.indoorSerial, 'text', 'autocapitalize="characters"')}
     ${field('Outdoor model', `units.${i}.outdoorModel`, u.outdoorModel, 'text', 'autocapitalize="characters"')}${field('Outdoor serial', `units.${i}.outdoorSerial`, u.outdoorSerial, 'text', 'autocapitalize="characters"')}</div>
     ${area('Condition notes', `units.${i}.notes`, u.notes, 'Mould on coil, fan barrel dirty, drain slow')}
+    ${area('My notes (private, never shown to the customer)', `units.${i}.privNotes`, u.privNotes || '', 'Gas a bit low, keep an eye on it. Dog in yard.')}
     <div class="g2"><label class="f">Next service in<select data-p="units.${i}.nextMonths">${MONTHS.map((m) => `<option value="${m}"${String(u.nextMonths || '12') === m ? ' selected' : ''}>${m} months</option>`).join('')}</select></label>
       <div class="f"><span>Next service due</span><b class="due">${esc(fmtDate(nextDue(j, u)))}</b></div></div>
     <div class="qrrow">${u.recId ? `<span class="qrok">${view.linked === i ? 'Linked to the sticker on this unit ✓' : 'QR sticker linked ✓'}</span><button class="btn ghost small" type="button" data-sticker="${i}">Print sticker</button>`
@@ -514,7 +580,7 @@ function renderEdit() {
     <p class="status" id="phStatus" role="status" aria-live="polite"></p>
     ${photos}</div>
   <div class="card"><h2>Notes</h2>
-    <p class="note">Units with a QR sticker show their condition notes, and these notes, on the customer's QR page. Prices and customer details are never shown there.</p>
+    <p class="note">For units with a QR sticker, the customer page shows this service's condition notes and these notes. Your private notes, prices and customer details are never shown there.</p>
     ${area('Work done', 'workDone', j.workDone, 'Covers off, coil and fan barrel washed, filters cleaned, tested')}
     ${area('Issues found', 'issues', j.issues, 'Heavy mould on fan barrel, drain line partly blocked')}
     ${area('Recommended', 'recommend', j.recommend, 'Clean again in 12 months')}</div>
@@ -555,6 +621,7 @@ function render() {
   if (view.name === 'edit' && draft) renderEdit();
   else if (view.name === 'detail') renderDetail();
   else if (view.name === 'settings') renderSettings();
+  else if (view.name === 'unit') renderUnit();
   else renderList();
 }
 
@@ -680,7 +747,11 @@ app.addEventListener('click', async (e) => {
   if (t.dataset.deldraft) { confirmDraftDel = t.dataset.deldraft; return renderList(); }
   if (t.dataset.deldraftno) { confirmDraftDel = ''; return renderList(); }
   if (t.dataset.deldraftyes) { dropDraft(t.dataset.deldraftyes, true); confirmDraftDel = ''; toast = 'Draft deleted.'; return renderList(); }
-  if (t.dataset.scan) return scanSticker(+t.dataset.scan);
+  if (t.dataset.scan) { const i = +t.dataset.scan; return scanSticker((id) => linkUnit(i, id)); }
+  if (t.dataset.tab) { tab = t.dataset.tab; return renderList(); }
+  if (t.dataset.ufilter) { unitFilter = t.dataset.ufilter; return renderList(); }
+  if (t.dataset.unit) return go({ name: 'unit', id: t.dataset.unit });
+  if (t.hasAttribute('data-ustick')) { const e = unitIndex().find((x) => x.id === view.id); return showSticker(e.id, e.label); }
   if (t.dataset.sticker || t.dataset.mkqr) {
     const i = +(t.dataset.sticker || t.dataset.mkqr), inEdit = view.name === 'edit', j = inEdit ? draft : jobs.find((x) => x.id === view.id), u = j.units[i];
     if (!u.recId) {
@@ -698,6 +769,8 @@ app.addEventListener('click', async (e) => {
     case 'edit': { const j = jobs.find((x) => x.id === view.id); if (readDrafts()[j.id]) { openDraft(j.id); break; } draft = JSON.parse(JSON.stringify(j)); if (!draft.units?.length) draft.units = [blankUnit()]; draft.photos = draft.photos || []; draft.customer = Object.assign({ name: '', phone: '', email: '', address: '', suburb: '' }, draft.customer || {}); dirty = false; view = { name: 'edit', id: j.id }; renderEdit(); scrollTo(0, 0); break; }
     case 'addunit': draft.units.push(blankUnit()); markDirty(); renderEdit(); break;
     case 'save': saveJob(); break;
+    case 'scanunit': scanSticker(scannedFromList); break;
+    case 'logsvc': logService(view.id); break;
     case 'leaveyes': if (draft) dropDraft(draft.id, true); dirty = false; view.leave = false; backBtn.click(); break;
     case 'savedraft': if (busy) break; { const had = dirty; saveDraftNow(); toast = had ? `Draft saved. It's under Drafts when you're ready.` : ''; go(view.id && !had ? { name: 'detail', id: view.id } : { name: 'list' }); } break;
     case 'leaveno': view.leave = false; renderEdit(); break;
