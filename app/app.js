@@ -5,10 +5,10 @@
 const CFG = Object.assign({ clientId: '' }, window.ZS_CONFIG || {});
 const BIZ = { name: 'ZapSquad', phone: '0458 003 405', email: 'Info@zapsquad.com.au', web: 'zapsquad.com.au',
   lic: 'QLD Electrical Contractor Licence No. 1513541 · Refrigerant Handling Licence' };
-const SERVICES = ['Aircon clean (basic)', 'Aircon clean (major)', 'Aircon service check', 'Aircon installation', 'Electrical work', 'Smoke alarms', 'Other'];
+const SERVICES = ['Basic clean', 'Standard clean', 'Deep clean', 'Aircon service check', 'Aircon installation', 'Electrical work', 'Smoke alarms', 'Other'];
 const STATUSES = ['Booked', 'Done', 'Follow-up'];
 const SUBURBS = ['Kurwongbah', 'Petrie', 'Kallangur', 'Murrumba Downs', 'Griffin', 'North Lakes', 'Dakabin', 'Narangba', 'Lawnton', 'Strathpine', 'Brendale', 'Mango Hill'];
-const VERSION = '1.5 (unit log)';
+const VERSION = '1.6 (checklist)';
 const SCOPE = 'https://www.googleapis.com/auth/drive.file';
 const REDIRECT = CFG.redirectUri || (location.origin + location.pathname.replace(/index\.html$/, ''));
 
@@ -21,7 +21,7 @@ const uid = () => (crypto.randomUUID ? crypto.randomUUID() : 'j' + Date.now().to
 const clean = (s, n = 40) => String(s || '').replace(/[\\/:*?"<>|#%{}~&]+/g, '').replace(/\s+/g, ' ').trim().slice(0, n);
 const store = { get: (k) => { try { return localStorage.getItem(k); } catch (e) { return null; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch (e) {} }, del: (k) => { try { localStorage.removeItem(k); } catch (e) {} } };
 const clientId = () => CFG.clientId || store.get('zs.clientId') || '';
-const blankUnit = () => ({ room: '', brand: '', indoorModel: '', indoorSerial: '', outdoorModel: '', outdoorSerial: '', notes: '', nextMonths: '12' });
+const blankUnit = () => ({ room: '', brand: '', indoorModel: '', indoorSerial: '', outdoorModel: '', outdoorSerial: '', notes: '', nextMonths: '12', tier: '', recs: '', chk: { v: {}, work: [] } });
 const blankJob = () => ({ id: uid(), date: today(), status: 'Booked', service: SERVICES[0], customer: { name: '', phone: '', email: '', address: '', suburb: '' },
   price: '', paid: 'Unpaid', payMethod: '', units: [blankUnit()], photos: [], workDone: '', issues: '', recommend: '',
   createdAt: Date.now(), updatedAt: Date.now(), folder: '', synced: false });
@@ -121,6 +121,174 @@ async function trash(id) {
   if (!r.ok && r.status !== 404) throw new Error('Trash failed ' + r.status);
 }
 
+/* ───────── clean tiers and service checklist ───────── */
+const TIERS = ['Basic', 'Standard', 'Deep'];
+const TIER_INFO = {
+  Basic: { price: 69, line: 'Check, filters and a coil chemical clean. The unit isn\'t taken apart.' },
+  Standard: { price: 99, line: 'Everything in Basic, plus the unit taken apart and the coil washed.' },
+  Deep: { price: 120, line: 'Everything in Standard, plus the fan barrel, louvres and steam sanitising of the coil.' }
+};
+// [key, label, tiers it belongs to] ('*' = optional add-on for any tier)
+const WORK = [
+  ['precheck', 'Pre-clean checks and test run', 'BSD'],
+  ['filters', 'Filters washed and cleaned', 'BSD'],
+  ['chem', 'Coil treated with aircon coil cleaner (unit not taken apart)', 'B'],
+  ['bag', 'Wash bag fitted to protect walls and floor', 'SD'],
+  ['strip', 'Unit taken apart: front cover and panels off', 'SD'],
+  ['coil', 'Evaporator coil washed', 'SD'],
+  ['tray', 'Drain tray cleaned', 'SD'],
+  ['drain', 'Condensate drain flushed and checked', 'SD'],
+  ['barrel', 'Fan barrel cleaned', 'D'],
+  ['louvres', 'Louvres and casing cleaned', 'D'],
+  ['steam', 'Steam sanitisation treatment on the coil', 'D'],
+  ['rebuild', 'Unit rebuilt and test run', 'SD'],
+  ['outinsp', 'Outdoor unit checked for obstructions', 'BSD'],
+  ['outcoil', 'Outdoor coil cleaned (add-on)', '*']
+];
+const tierCode = { Basic: 'B', Standard: 'S', Deep: 'D' };
+const workFor = (tier) => WORK.filter((w) => w[2] === '*' || (tier && w[2].includes(tierCode[tier])));
+// check rows: k, label, options, indices that need the customer's attention
+const CHECKS = {
+  before: { title: 'Before cleaning', rows: [
+    ['cond', 'Indoor unit condition', ['Clean', 'Light dust', 'Dirty', 'Mould'], [3]],
+    ['filtersB', 'Filters', ['Clean', 'Dirty', 'Heavily blocked'], [2]],
+    ['fan', 'Indoor fan', ['Clean', 'Dust build-up', 'Mould'], [2]],
+    ['coilB', 'Evaporator coil', ['Clean', 'Dirty', 'Heavily soiled'], [2]],
+    ['drainB', 'Drainage', ['No issues', 'Slow', 'Blocked', 'Leaking'], [1, 2, 3]],
+    ['remote', 'Remote control', ['Working', 'Not working'], [1]],
+    ['display', 'Display', ['Normal', 'Fault code'], [1]],
+    ['mode', 'Operating mode', ['Cooling', 'Heating'], []]] },
+  after: { title: 'After cleaning', rows: [
+    ['cooling', 'Cooling operation', ['Normal', 'Abnormal'], [1]],
+    ['ifan', 'Indoor fan', ['Operating normally', 'Abnormal'], [1]],
+    ['ofan', 'Outdoor fan', ['Operating normally', 'Abnormal', 'Not checked'], [1]],
+    ['comp', 'Compressor', ['Appears to be operating', 'Not operating', 'Not checked'], [1]],
+    ['drainA', 'Condensate drainage', ['Draining correctly', 'Not draining'], [1]],
+    ['noise', 'Unusual noises', ['No', 'Yes'], [1]],
+    ['leak', 'Water leakage', ['No', 'Yes'], [1]]] },
+  visual: { title: 'Visual inspection', rows: [
+    ['casing', 'Indoor casing', ['Good', 'Damaged'], [1]],
+    ['louv', 'Louvres', ['Operating correctly', 'Not operating', 'Damaged'], [1, 2]],
+    ['coilV', 'Indoor coil', ['Good', 'Corrosion', 'Damage'], [1, 2]],
+    ['dpipe', 'Drain pipe', ['No visible leaks', 'Leaking', 'Deteriorating'], [1, 2]],
+    ['ocoil', 'Outdoor coil', ['Clear', 'Dirty', 'Obstructed'], [1, 2]],
+    ['ounit', 'Outdoor unit', ['Secure', 'Vibration', 'Loose mounting'], [1, 2]],
+    ['insul', 'Refrigerant pipe insulation', ['Good', 'Deteriorated'], [1]],
+    ['pipes', 'Visible pipework', ['No obvious damage', 'Damage seen'], [1]],
+    ['cables', 'Electrical cables (visual only)', ['No visible damage', 'Damage seen'], [1]],
+    ['oper', 'General operation', ['Normal', 'Abnormal'], [1]]] }
+};
+const OUTCOMES = {
+  Satisfactory: { head: 'Operating normally', line: 'Unit cleaned and basic operational checks completed. No obvious issues identified during the inspection.' },
+  Attention: { head: 'Maintenance recommended', line: 'Unit is operational, but an issue was identified that may need further investigation.' },
+  Unsatisfactory: { head: 'Further investigation required', line: 'Unit has an operational fault, abnormal behaviour or visible issue that needs further assessment.' }
+};
+const SERIOUS = ['display', 'cooling', 'ifan', 'ofan', 'comp', 'leak', 'oper', 'pipes', 'cables'];
+const ADVICE = {
+  filtersB: 'Filters were heavily blocked. Clean them every 2–4 weeks when the unit is used a lot.',
+  cond: 'Mould was present. A Deep clean every 6–12 months is recommended to keep it under control.',
+  fan: 'Mould was present. A Deep clean every 6–12 months is recommended to keep it under control.',
+  coilB: 'The coil was heavily soiled. A Standard or Deep clean every 12 months is recommended.',
+  drainB: 'The condensate drain needs attention to prevent water leaks.', drainA: 'The condensate drain needs attention to prevent water leaks.', dpipe: 'The condensate drain needs attention to prevent water leaks.',
+  remote: 'The remote isn\'t working. Try new batteries first; a replacement remote may be needed.',
+  display: 'The unit showed a fault code. Diagnosis by a licensed refrigeration technician is recommended.',
+  cooling: 'Cooling performance appears reduced. A refrigeration check by a licensed technician is recommended.',
+  ifan: 'The indoor fan isn\'t running normally and should be looked at.',
+  ofan: 'The outdoor unit isn\'t running normally. Further investigation is recommended.', comp: 'The outdoor unit isn\'t running normally. Further investigation is recommended.',
+  noise: 'An unusual noise was noted. Keep an eye on it and book a check if it gets worse.',
+  leak: 'Water leakage was noted. The drain and installation should be checked.',
+  casing: 'Some casing or louvre parts are damaged or not working. Replacement parts may be needed.', louv: 'Some casing or louvre parts are damaged or not working. Replacement parts may be needed.',
+  coilV: 'The indoor coil shows corrosion or damage. Keep an eye on cooling performance.',
+  ocoil: 'The outdoor coil is dirty or blocked. Clearing around it and an outdoor coil clean (add-on) are recommended.',
+  ounit: 'The outdoor unit\'s mounting should be checked and secured.',
+  insul: 'The refrigerant pipe insulation has deteriorated and should be replaced to keep the unit efficient and stop condensation.',
+  pipes: 'Damage was seen on the pipework or cabling. Inspection by a licensed technician is recommended.', cables: 'Damage was seen on the pipework or cabling. Inspection by a licensed technician is recommended.',
+  oper: 'The unit isn\'t operating normally. Further investigation is recommended.'
+};
+function ensureChk(u) { if (!u.chk || typeof u.chk !== 'object') u.chk = {}; if (!u.chk.v) u.chk.v = {}; if (!Array.isArray(u.chk.work)) u.chk.work = []; return u.chk; }
+const tierOf = (j, u) => u.tier === 'none' ? '' : u.tier ? u.tier : (/basic/i.test(j.service || '') ? 'Basic' : /standard/i.test(j.service || '') ? 'Standard' : /deep|major/i.test(j.service || '') ? 'Deep' : '');
+const num = (x) => { const n = parseFloat(String(x ?? '').replace(',', '.')); return Number.isFinite(n) ? n : null; };
+const dT = (r, s) => { const a = num(r), b = num(s); return a === null || b === null ? null : Math.round((a - b) * 10) / 10; };
+function flagged(u) {
+  const v = (u.chk || {}).v || {}, out = [];
+  for (const [g, grp] of Object.entries(CHECKS)) for (const [k, l, o, bad] of grp.rows) { const idx = o.indexOf(v[k]); if (idx >= 0 && bad.includes(idx)) out.push({ g, k, l, v: v[k] }); }
+  return out;
+}
+function answered(u, g) { const v = (u.chk || {}).v || {}; return CHECKS[g].rows.filter((r) => v[r[0]]).length; }
+function suggestOutcome(u) {
+  const f = flagged(u), da = dT((u.chk || {}).v?.retA, (u.chk || {}).v?.supA);
+  if (f.some((x) => SERIOUS.includes(x.k)) || (da !== null && da < 6)) return 'Unsatisfactory';
+  if (f.length || (da !== null && da < 8)) return 'Attention';
+  return 'Satisfactory';
+}
+function suggestRecs(j, u) {
+  const out = [], v = (u.chk || {}).v || {}, da = dT(v.retA, v.supA);
+  for (const f of flagged(u)) if (ADVICE[f.k] && !out.includes(ADVICE[f.k])) out.push(ADVICE[f.k]);
+  if (da !== null && da < 8 && !out.includes(ADVICE.cooling)) out.push(`The air coming out was only ${da}°C cooler than the air going in. ` + ADVICE.cooling);
+  if (tierOf(j, u) === 'Basic' && (v.coilB === 'Heavily soiled' || v.cond === 'Mould' || v.fan === 'Mould')) out.push('A Standard or Deep clean, with the unit taken apart, is recommended next time.');
+  out.push(`Next clean recommended in ${u.nextMonths || 12} months.`);
+  return out.join('\n');
+}
+function chkSummary(j, u) { // plain data for the customer page, PDF and log
+  const c = ensureChk(JSON.parse(JSON.stringify(u))), v = c.v, tier = tierOf(j, u), wk = workFor(tier).concat(WORK.filter((w) => c.work.includes(w[0]) && !workFor(tier).includes(w)));
+  return {
+    tier, outcome: c.outcome || '',
+    work: wk.filter((w) => c.work.includes(w[0])).map((w) => w[1]),
+    temps: { set: v.setT || '', retB: v.retB || '', supB: v.supB || '', dB: dT(v.retB, v.supB), retA: v.retA || '', supA: v.supA || '', dA: dT(v.retA, v.supA) },
+    checks: Object.entries(CHECKS).flatMap(([g, grp]) => grp.rows.filter((r) => v[r[0]]).map(([k, l, o, bad]) => ({ g: grp.title, l, v: v[k], flag: bad.includes(o.indexOf(v[k])) })))
+  };
+}
+const hasChk = (s) => s.tier || s.outcome || s.work.length || s.checks.length || s.temps.dA !== null || s.temps.dB !== null;
+
+/* edit-screen pieces */
+const openSecs = new Set();
+function chkRows(i, g, u) {
+  const v = u.chk.v;
+  return CHECKS[g].rows.map(([k, l, o, bad]) => `<div class="ckrow"><span class="ckl">${l}</span><div class="opts" role="group" aria-label="${esc(l)}">${o.map((x, n) => `<button type="button" class="opt${bad.includes(n) ? ' bad' : ''}" data-ck="${i}|${k}" data-val="${esc(x)}" aria-pressed="${v[k] === x}">${esc(x)}</button>`).join('')}</div></div>`).join('');
+}
+const tempIn = (i, k, label, val) => `<label class="f tin">${label}<input type="text" inputmode="decimal" data-p="units.${i}.chk.v.${k}" value="${esc(val || '')}" placeholder="°C"></label>`;
+const dTtxt = (d) => d === null ? '–' : `${d}°C`;
+function secOpen(id) { return openSecs.has(id) ? ' open' : ''; }
+function checklistHTML(j, u, i) {
+  ensureChk(u); const v = u.chk.v, tier = tierOf(j, u), wk = workFor(tier), done = u.chk.work.filter((k) => wk.some((w) => w[0] === k && w[2] !== '*')).length;
+  const sec = (id, title, cnt, body) => `<details class="ck" data-sec="${i}-${id}"${secOpen(`${i}-${id}`)}><summary><span>${title}</span><span class="cnt" data-cnt="${i}-${id}">${cnt}</span></summary><div class="ckb">${body}</div></details>`;
+  const oc = u.chk.outcome, sug = suggestOutcome(u);
+  return `<div class="tiers" role="group" aria-label="Clean type">${TIERS.map((t) => `<button type="button" class="tier" data-tier="${i}|${t}" aria-pressed="${tier === t}"><b>${t}</b><span>$${TIER_INFO[t].price}</span></button>`).join('')}<button type="button" class="tier" data-tier="${i}|none" aria-pressed="${!tier}"><b>Check only</b><span>no clean</span></button></div>
+  ${tier ? `<p class="note">${esc(TIER_INFO[tier].line)}</p>` : ''}
+  ${sec('before', '1. Before cleaning', `${answered(u, 'before')}/${CHECKS.before.rows.length}`, `${chkRows(i, 'before', u)}
+    <div class="g3">${tempIn(i, 'setT', 'Set temp', v.setT)}${tempIn(i, 'retB', 'Return air', v.retB)}${tempIn(i, 'supB', 'Supply air', v.supB)}</div>
+    <p class="note">Difference before cleaning: <b data-dt="${i}-B">${dTtxt(dT(v.retB, v.supB))}</b>. Measure in cooling, fan on high, after 10–15 minutes.</p>
+    <div class="row"><button type="button" class="btn ghost small" data-ckall="${i}|before">Set the rest to normal</button></div>`)}
+  ${sec('work', `2. Work done${tier ? ' · ' + tier : ''}`, tier ? `${done}/${wk.filter((w) => w[2] !== '*').length}` : '', tier ? `${wk.map(([k, l, t]) => `<button type="button" class="wk" data-wk="${i}|${k}" aria-pressed="${u.chk.work.includes(k)}"><span class="box" aria-hidden="true"></span>${esc(l)}</button>`).join('')}
+    <div class="row"><button type="button" class="btn ghost small" data-wkall="${i}">Tick everything in ${tier}</button></div><p class="note">Only tick what you actually did.</p>` : '<p class="note">Pick Basic, Standard or Deep above to see the work list.</p>')}
+  ${sec('after', '3. After cleaning: performance', `${answered(u, 'after')}/${CHECKS.after.rows.length}`, `<div class="g3">${tempIn(i, 'retA', 'Return air', v.retA)}${tempIn(i, 'supA', 'Supply air', v.supA)}<div class="f tin"><span>Difference</span><b class="dtv" data-dt="${i}-A">${dTtxt(dT(v.retA, v.supA))}</b></div></div>
+    <p class="note">Around 8–12°C is a good general sign, not a pass or fail. Humidity, room conditions, fan speed and inverter behaviour all affect it. Use the same spots as before.</p>
+    ${chkRows(i, 'after', u)}<div class="row"><button type="button" class="btn ghost small" data-ckall="${i}|after">Set the rest to normal</button></div>`)}
+  ${sec('visual', '4. Visual inspection', `${answered(u, 'visual')}/${CHECKS.visual.rows.length}`, `${chkRows(i, 'visual', u)}<div class="row"><button type="button" class="btn ghost small" data-ckall="${i}|visual">Set the rest to normal</button></div>`)}
+  ${sec('result', '5. Result for the customer', oc ? esc(oc) : '', `<div class="outs" role="group" aria-label="Result">${Object.entries(OUTCOMES).map(([k, o]) => `<button type="button" class="out out-${k}" data-oc="${i}|${k}" aria-pressed="${oc === k}"><b>${k}</b><span>${o.head}</span></button>`).join('')}</div>
+    <p class="note">Suggested from your checklist: <b>${sug}</b>${flagged(u).length ? ` (${flagged(u).length} item${flagged(u).length === 1 ? '' : 's'} flagged)` : ''}.</p>
+    ${area('Comments for the customer', `units.${i}.notes`, u.notes, 'Drain pipe showing signs of deterioration. Cooling performance appears reduced.')}
+    ${area('Recommendations for the customer', `units.${i}.recs`, u.recs || '', 'Clean filters every 2–4 weeks in summer.')}
+    <div class="row"><button type="button" class="btn ghost small" data-sugg="${i}">Suggest from checklist</button></div>`)}`;
+}
+function refreshCounts(i) {
+  const u = draft.units[i];
+  for (const g of ['before', 'after', 'visual']) { const el = app.querySelector(`[data-cnt="${i}-${g}"]`); if (el) el.textContent = `${answered(u, g)}/${CHECKS[g].rows.length}`; }
+  const tier = tierOf(draft, u), wk = workFor(tier), el = app.querySelector(`[data-cnt="${i}-work"]`); if (el && tier) el.textContent = `${u.chk.work.filter((k) => wk.some((w) => w[0] === k && w[2] !== '*')).length}/${wk.filter((w) => w[2] !== '*').length}`;
+  const v = u.chk.v, b = app.querySelector(`[data-dt="${i}-B"]`), a = app.querySelector(`[data-dt="${i}-A"]`);
+  if (b) b.textContent = dTtxt(dT(v.retB, v.supB)); if (a) a.textContent = dTtxt(dT(v.retA, v.supA));
+}
+
+/* read-only summary for the job, unit log and PDF */
+function chkHTML(j, u) {
+  const s = chkSummary(j, u); if (!hasChk(s)) return '';
+  const f = s.checks.filter((c) => c.flag), t = s.temps;
+  return `<div class="cksum">
+    <div class="row" style="gap:8px">${s.tier ? `<span class="pill tierpill">${esc(s.tier)} clean</span>` : ''}${s.outcome ? `<span class="pill oc-${esc(s.outcome)}">${esc(s.outcome)}</span>` : ''}</div>
+    ${kv([['Work done', s.work.length ? s.work.map((w) => '✓ ' + w).join('\n') : ''], ['Temps before', t.dB !== null ? `${t.retB}° in, ${t.supB}° out (difference ${t.dB}°C)` : ''], ['Temps after', t.dA !== null ? `${t.retA}° in, ${t.supA}° out (difference ${t.dA}°C)` : ''],
+      ['Flagged', f.map((c) => `${c.l}: ${c.v}`).join('\n')], ['Checks done', s.checks.length ? `${s.checks.length} checks, ${f.length ? f.length + ' flagged' : 'all normal'}` : ''], ['Recommendations', u.recs]])}</div>`;
+}
+
 /* ───────── unit QR stickers: a public page per unit with its service history ───────── */
 const PUBLIC_BASE = REDIRECT.replace(/[^/]*$/, '') + 'u/?id=';
 const unitUrl = (id) => PUBLIC_BASE + encodeURIComponent(id);
@@ -164,7 +332,7 @@ function buildRecord(recId, all) {
     unit: { room: lu.room || '', brand: lu.brand || '', indoorModel: lu.indoorModel || '', indoorSerial: lu.indoorSerial || '', outdoorModel: lu.outdoorModel || '', outdoorSerial: lu.outdoorSerial || '' },
     nextDue: nextDue(lj, lu),
     count: hist.length, since: hist[hist.length - 1].j.date,
-    services: hist.slice(0, 1).map(({ j, u, i }) => ({ date: j.date, service: j.service || '', workDone: j.workDone || '', found: [u.notes, j.issues].filter(Boolean).join('\n'), recommend: j.recommend || '',
+    services: hist.slice(0, 1).map(({ j, u, i }) => ({ date: j.date, service: j.service || '', workDone: j.workDone || '', found: [u.notes, j.issues].filter(Boolean).join('\n'), recommend: [u.recs, j.recommend].filter(Boolean).join('\n'), chk: chkSummary(j, u),
       photos: unitPhotos(j, i).filter((p) => p.fileId && p.shared).map((p) => ({ tag: p.tag, id: p.fileId })) })) };
 }
 async function publishUnit(recId) {
@@ -323,7 +491,7 @@ function renderUnit() {
   const e = unitIndex().find((x) => x.id === view.id); if (!e) { tab = 'units'; go({ name: 'list' }); return; }
   setBar(true, 'Units'); const u = e.last.u, c = e.cust, [dc, dt] = dueState(e.due);
   const log = e.entries.map(({ j, u: x, i }) => { const ps = unitPhotos(j, i); return `<div class="logent"><div class="row between" style="align-items:flex-start"><div><b class="ld">${esc(fmtDate(j.date))}</b><div class="note">${esc(j.service || '')}</div></div><span class="pill st-${esc(j.status)}">${esc(j.status)}</span></div>
-    ${kv([['What I did', j.workDone], ['What I found', [x.notes, j.issues].filter(Boolean).join('\n')], ['Recommended', j.recommend], ['My notes', x.privNotes]]) || '<p class="note">No notes for this service.</p>'}
+    ${chkHTML(j, x)}${kv([['What I did', j.workDone], ['Comments', [x.notes, j.issues].filter(Boolean).join('\n')], ['Recommended', j.recommend], ['My notes', x.privNotes]]) || (chkHTML(j, x) ? '' : '<p class="note">No notes for this service.</p>')}
     ${ps.length ? `<div class="ph-grid">${ps.map((p) => `<figure class="ph"><img data-pid="${esc(p.pid)}" alt="${esc(p.tag)} photo"><span class="t ${esc(p.tag)}">${esc(p.tag)}</span></figure>`).join('')}</div>` : ''}
     <div class="row"><button class="btn ghost small" type="button" data-open="${esc(j.id)}">Open job</button></div></div>`; }).join('');
   app.innerHTML = `
@@ -476,7 +644,7 @@ window.addEventListener('pagehide', saveDraftNow); window.addEventListener('blur
 /* ───────── views ───────── */
 let jobs = [], view = { name: 'list' }, draft = null, dirty = false, busy = 0, filter = 'All', query = '';
 async function refresh() { jobs = await allLocal(); if (view.name !== 'edit') render(); updateSync(); }
-function go(v) { view = v; if (v.name !== 'edit') { draft = null; dirty = false; clearTimeout(draftTimer); store.del('zs.openDraft'); } render(); scrollTo(0, 0); }
+function go(v) { view = v; if (v.name !== 'edit') { draft = null; dirty = false; openSecs.clear(); clearTimeout(draftTimer); store.del('zs.openDraft'); } render(); scrollTo(0, 0); }
 backBtn.addEventListener('click', () => {
   if (view.name === 'edit' && dirty && !view.leave) { view.leave = true; renderEdit(); scrollTo(0, 0); return; }
   if (view.name === 'edit' && view.id) go({ name: 'detail', id: view.id }); else go({ name: 'list' });
@@ -523,7 +691,7 @@ function kv(rows) { const r = rows.filter((x) => x[1]); return r.length ? `<dl c
 function renderDetail() {
   const j = jobs.find((x) => x.id === view.id); if (!j) { go({ name: 'list' }); return; }
   setBar(true, 'Jobs'); const c = j.customer || {};
-  const units = (j.units || []).map((u, i) => `<div class="unit"><h3 style="font-size:16px">Unit ${i + 1}${u.room ? ' · ' + esc(u.room) : ''}</h3>${kv([['Brand', u.brand], ['Indoor model', u.indoorModel], ['Indoor serial', u.indoorSerial], ['Outdoor model', u.outdoorModel], ['Outdoor serial', u.outdoorSerial], ['Notes', u.notes], ['My notes (private)', u.privNotes], ['Next service due', fmtDate(nextDue(j, u))]]) || '<p class="note">No details.</p>'}
+  const units = (j.units || []).map((u, i) => `<div class="unit"><h3 style="font-size:16px">Unit ${i + 1}${u.room ? ' · ' + esc(u.room) : ''}</h3>${kv([['Brand', u.brand], ['Indoor model', u.indoorModel], ['Indoor serial', u.indoorSerial], ['Outdoor model', u.outdoorModel], ['Outdoor serial', u.outdoorSerial], ['Comments', u.notes], ['My notes (private)', u.privNotes], ['Next service due', fmtDate(nextDue(j, u))]]) || '<p class="note">No details.</p>'}${chkHTML(j, u)}
     <div class="qrrow">${u.recId ? `<span class="qrok">QR sticker ✓</span><button class="btn ghost small" type="button" data-sticker="${i}">Print sticker</button><a class="btn ghost small" href="${esc(unitUrl(u.recId))}" target="_blank" rel="noopener">Customer page</a>` : `<button class="btn ghost small" type="button" data-mkqr="${i}">Make QR sticker</button>`}</div></div>`).join('');
   const ph = (t) => { const ps = (j.photos || []).filter((p) => p.tag === t); return ps.length ? `<h3 style="font-size:16px">${t} (${ps.length})</h3><div class="ph-grid">${ps.map((p) => `<figure class="ph"><img data-pid="${esc(p.pid)}" alt="${esc(t)} photo">${p.unit ? `<span class="u">Unit ${esc(p.unit)}</span>` : ''}${p.uploaded ? '' : '<span class="c">Not uploaded</span>'}</figure>`).join('')}</div>` : ''; };
   const photos = ph('Before') + ph('After') + ph('Other');
@@ -544,7 +712,7 @@ function renderDetail() {
 }
 
 const field = (label, path, val, type = 'text', extra = '') => `<label class="f">${label}<input type="${type}" data-p="${path}" value="${esc(val)}" ${extra}></label>`;
-const sel = (label, path, val, opts) => `<label class="f">${label}<select data-p="${path}">${opts.map((o) => `<option${o === val ? ' selected' : ''}>${esc(o)}</option>`).join('')}</select></label>`;
+const sel = (label, path, val, opts) => `<label class="f">${label}<select data-p="${path}">${(val && !opts.includes(val) ? [val, ...opts] : opts).map((o) => `<option${o === val ? ' selected' : ''}>${esc(o)}</option>`).join('')}</select></label>`;
 const area = (label, path, val, ph = '') => `<label class="f">${label}<textarea data-p="${path}" placeholder="${esc(ph)}">${esc(val)}</textarea></label>`;
 function renderEdit() {
   const j = draft, c = j.customer; setBar(true, 'Cancel');
@@ -552,7 +720,7 @@ function renderEdit() {
     <div class="g2">${field('Room or location', `units.${i}.room`, u.room, 'text', 'placeholder="Main bedroom"')}${field('Brand', `units.${i}.brand`, u.brand, 'text', 'placeholder="Daikin"')}
     ${field('Indoor model', `units.${i}.indoorModel`, u.indoorModel, 'text', 'autocapitalize="characters"')}${field('Indoor serial', `units.${i}.indoorSerial`, u.indoorSerial, 'text', 'autocapitalize="characters"')}
     ${field('Outdoor model', `units.${i}.outdoorModel`, u.outdoorModel, 'text', 'autocapitalize="characters"')}${field('Outdoor serial', `units.${i}.outdoorSerial`, u.outdoorSerial, 'text', 'autocapitalize="characters"')}</div>
-    ${area('Condition notes', `units.${i}.notes`, u.notes, 'Mould on coil, fan barrel dirty, drain slow')}
+    ${checklistHTML(j, u, i)}
     ${area('My notes (private, never shown to the customer)', `units.${i}.privNotes`, u.privNotes || '', 'Gas a bit low, keep an eye on it. Dog in yard.')}
     <div class="g2"><label class="f">Next service in<select data-p="units.${i}.nextMonths">${MONTHS.map((m) => `<option value="${m}"${String(u.nextMonths || '12') === m ? ' selected' : ''}>${m} months</option>`).join('')}</select></label>
       <div class="f"><span>Next service due</span><b class="due">${esc(fmtDate(nextDue(j, u)))}</b></div></div>
@@ -585,7 +753,8 @@ function renderEdit() {
     ${area('Issues found', 'issues', j.issues, 'Heavy mould on fan barrel, drain line partly blocked')}
     ${area('Recommended', 'recommend', j.recommend, 'Clean again in 12 months')}</div>
   <div class="savebar"><div class="row"><span class="status" id="saveStatus" role="status" aria-live="polite">${dirty ? 'Draft kept on this phone' : ''}</span><span class="sb-btns"><button class="btn ghost" type="button" data-act="savedraft" ${busy ? 'disabled' : ''}>Save draft</button><button class="btn" type="button" data-act="save" ${busy ? 'disabled' : ''}>${busy ? 'Adding photos…' : 'Save job'}</button></span></div></div>`;
-  app.querySelectorAll('[data-p]').forEach((el) => ['input', 'change', 'blur'].forEach((ev) => el.addEventListener(ev, () => { if (ev !== 'blur' || dirty) { setPath(draft, el.dataset.p, el.value); markDirty(); if (ev === 'change' && /nextMonths$|^date$/.test(el.dataset.p)) renderEdit(); } })));
+  app.querySelectorAll('[data-p]').forEach((el) => ['input', 'change', 'blur'].forEach((ev) => el.addEventListener(ev, () => { if (ev !== 'blur' || dirty) { setPath(draft, el.dataset.p, el.value); markDirty(); const m = /^units\.(\d+)\.chk/.exec(el.dataset.p); if (m) refreshCounts(+m[1]); if (ev === 'change' && /nextMonths$|^date$|^service$/.test(el.dataset.p)) renderEdit(); } })));
+  app.querySelectorAll('details.ck').forEach((d) => d.addEventListener('toggle', () => { if (d.open) openSecs.add(d.dataset.sec); else openSecs.delete(d.dataset.sec); }));
   app.querySelectorAll('input[type=file][data-tag]').forEach((el) => el.addEventListener('change', () => addPhotos(el)));
   const pu = $('#phUnit'); if (pu) pu.addEventListener('change', () => { view.phUnit = pu.value; });
   fillPhotos(j);
@@ -649,7 +818,10 @@ function summaryText(j) {
   if (c.phone) L.push(`Phone: ${c.phone}`); if (c.email) L.push(`Email: ${c.email}`);
   L.push(`Service: ${j.service || ''}`, `Status: ${j.status || ''}`);
   if (j.price) L.push(`Price: $${String(j.price).replace(/^\$/, '')} (${j.paid || ''}${j.payMethod ? ', ' + j.payMethod : ''})`);
-  (j.units || []).forEach((u, i) => { L.push('', `Unit ${i + 1}${u.room ? ' (' + u.room + ')' : ''}`); [['Brand', u.brand], ['Indoor model', u.indoorModel], ['Indoor serial', u.indoorSerial], ['Outdoor model', u.outdoorModel], ['Outdoor serial', u.outdoorSerial], ['Notes', u.notes]].forEach(([k, v]) => { if (v) L.push(`  ${k}: ${v}`); }); });
+  (j.units || []).forEach((u, i) => { L.push('', `Unit ${i + 1}${u.room ? ' (' + u.room + ')' : ''}`); [['Brand', u.brand], ['Indoor model', u.indoorModel], ['Indoor serial', u.indoorSerial], ['Outdoor model', u.outdoorModel], ['Outdoor serial', u.outdoorSerial]].forEach(([k, v]) => { if (v) L.push(`  ${k}: ${v}`); });
+    const cs = chkSummary(j, u); if (cs.tier) L.push(`  Clean: ${cs.tier}`); if (cs.outcome) L.push(`  Result: ${cs.outcome} (${OUTCOMES[cs.outcome].head})`); cs.work.forEach((w) => L.push(`  ✓ ${w}`));
+    if (cs.temps.dA !== null) L.push(`  After clean: ${cs.temps.retA}°C in, ${cs.temps.supA}°C out, difference ${cs.temps.dA}°C`);
+    cs.checks.filter((c) => c.flag).forEach((c) => L.push(`  ! ${c.l}: ${c.v}`)); if (u.notes) L.push(`  Comments: ${u.notes}`); if (u.recs) L.push(`  Recommendations: ${u.recs}`); });
   if (j.workDone) L.push('', 'Work done: ' + j.workDone); if (j.issues) L.push('Issues found: ' + j.issues); if (j.recommend) L.push('Recommended: ' + j.recommend);
   L.push('', `Photos: ${pc(j, 'Before')} before, ${pc(j, 'After')} after, ${pc(j, 'Other')} other`, '', `${BIZ.name} · ${BIZ.phone} · ${BIZ.email}`, BIZ.lic);
   return L.join('\n');
@@ -666,7 +838,14 @@ async function makePDF(j, onMissing) {
   header();
   h2('Job'); row('Date', fmtDate(j.date)); row('Service', j.service); row('Status', j.status); if (j.price) row('Price', `$${String(j.price).replace(/^\$/, '')}  (${j.paid || ''}${j.payMethod ? ', ' + j.payMethod : ''})`);
   y += 2; h2('Customer'); row('Name', c.name); row('Address', [c.address, c.suburb].filter(Boolean).join(', ')); row('Phone', c.phone); row('Email', c.email);
-  (j.units || []).forEach((u, i) => { y += 2; h2(`Unit ${i + 1}${u.room ? ' · ' + u.room : ''}`); row('Brand', u.brand); row('Indoor model', u.indoorModel); row('Indoor serial', u.indoorSerial); row('Outdoor model', u.outdoorModel); row('Outdoor serial', u.outdoorSerial); row('Condition', u.notes); });
+  (j.units || []).forEach((u, i) => { y += 2; h2(`Unit ${i + 1}${u.room ? ' · ' + u.room : ''}`); row('Brand', u.brand); row('Indoor model', u.indoorModel); row('Indoor serial', u.indoorSerial); row('Outdoor model', u.outdoorModel); row('Outdoor serial', u.outdoorSerial);
+    const cs = chkSummary(j, u), t = cs.temps;
+    if (cs.tier) row('Clean type', `${cs.tier} clean`); if (cs.outcome) row('Result', `${cs.outcome}: ${OUTCOMES[cs.outcome].head}`);
+    if (cs.work.length) row('Work done', cs.work.map((w) => '• ' + w).join('\n'));
+    if (t.dB !== null) row('Before clean', `Return ${t.retB}°C, supply ${t.supB}°C, difference ${t.dB}°C${t.set ? ` (set to ${t.set}°C)` : ''}`);
+    if (t.dA !== null) row('After clean', `Return ${t.retA}°C, supply ${t.supA}°C, difference ${t.dA}°C`);
+    for (const g of [...new Set(cs.checks.map((c) => c.g))]) row(g, cs.checks.filter((c) => c.g === g).map((c) => `${c.flag ? '! ' : ''}${c.l}: ${c.v}`).join('\n'));
+    row('Comments', u.notes); row('Recommendations', u.recs); });
   if (j.workDone || j.issues || j.recommend) { y += 2; h2('Notes'); row('Work done', j.workDone); row('Issues found', j.issues); row('Recommended', j.recommend); }
   for (const tag of ['Before', 'After', 'Other']) {
     const ps = (j.photos || []).filter((p) => p.tag === tag); if (!ps.length) continue;
@@ -761,6 +940,24 @@ app.addEventListener('click', async (e) => {
       if (inEdit) { markDirty(); renderEdit(); } else { j.synced = false; await saveLocal(j); await refresh(); syncAll(); }
     }
     return showSticker(u.recId, unitLabel(u, i));
+  }
+  if (t.dataset.tier) { const [i, tv] = t.dataset.tier.split('|'); draft.units[+i].tier = tv; markDirty(); return renderEdit(); }
+  if (t.dataset.ck) {
+    const [i, k] = t.dataset.ck.split('|'), u = draft.units[+i], c = ensureChk(u), val = t.dataset.val;
+    c.v[k] = c.v[k] === val ? '' : val; t.parentElement.querySelectorAll('button').forEach((b) => b.setAttribute('aria-pressed', String(c.v[k] === b.dataset.val)));
+    markDirty(); return refreshCounts(+i);
+  }
+  if (t.dataset.ckall) { const [i, g] = t.dataset.ckall.split('|'), c = ensureChk(draft.units[+i]); for (const [k, , o] of CHECKS[g].rows) if (!c.v[k]) c.v[k] = o[0]; markDirty(); return renderEdit(); }
+  if (t.dataset.wk) {
+    const [i, k] = t.dataset.wk.split('|'), c = ensureChk(draft.units[+i]); const at = c.work.indexOf(k);
+    if (at >= 0) c.work.splice(at, 1); else c.work.push(k); t.setAttribute('aria-pressed', String(at < 0)); markDirty(); return refreshCounts(+i);
+  }
+  if (t.dataset.wkall) { const i = +t.dataset.wkall, u = draft.units[i], c = ensureChk(u); for (const [k, , tt] of workFor(tierOf(draft, u))) if (tt !== '*' && !c.work.includes(k)) c.work.push(k); markDirty(); return renderEdit(); }
+  if (t.dataset.oc) { const [i, k] = t.dataset.oc.split('|'), c = ensureChk(draft.units[+i]); c.outcome = c.outcome === k ? '' : k; markDirty(); return renderEdit(); }
+  if (t.dataset.sugg) {
+    const i = +t.dataset.sugg, u = draft.units[i], have = (u.recs || '').split('\n').map((x) => x.trim()).filter(Boolean);
+    const add = suggestRecs(draft, u).split('\n').filter((x) => !have.includes(x) && !(/^Next clean recommended/.test(x) && have.some((h) => /^Next clean recommended/.test(h))));
+    u.recs = have.concat(add).join('\n'); if (!ensureChk(u).outcome) u.chk.outcome = suggestOutcome(u); openSecs.add(`${i}-result`); markDirty(); return renderEdit();
   }
   if (t.dataset.rmunit) { draft.units.splice(+t.dataset.rmunit, 1); markDirty(); return renderEdit(); }
   if (t.dataset.rmph) { draft.photos.splice(+t.dataset.rmph, 1); markDirty(); return renderEdit(); }

@@ -35,6 +35,11 @@
     dt{color:var(--muted);font-size:14px}dd{margin:0;font-weight:700;overflow-wrap:anywhere}
     .svc{display:grid;gap:10px}
     .svc .date{font-weight:900;font-size:18px}
+    .due .res{font-size:20px;font-weight:900;line-height:1.2}.due .rl{font-size:14.5px;color:var(--ink);font-weight:500}
+    ul.ticks{list-style:none;padding:0}ul.ticks li{padding-left:28px;position:relative}ul.ticks li::before{content:'✓';position:absolute;left:0;top:0;width:20px;height:20px;border-radius:6px;background:var(--okbg);color:var(--ok);font-weight:900;display:grid;place-items:center;font-size:13px}
+    ul.flags li::marker{color:var(--warn)}
+    h3.cg{font-size:14px;color:var(--muted);text-transform:uppercase;letter-spacing:.05em;margin:12px 0 6px}
+    dd.fl{color:var(--warn)}
     .note h3{font-size:14px;color:var(--muted);font-weight:800;text-transform:uppercase;letter-spacing:.05em;margin-bottom:2px}
     .note p{white-space:pre-line}
     .ph{display:grid;grid-template-columns:repeat(2,1fr);gap:8px}
@@ -86,8 +91,17 @@
     function noteBlock(title, text) { return text ? `<div class="note"><h3>${title}</h3><p>${esc(text)}</p></div>` : ''; }
     function svcBlock(s) {
       const photos = (s.photos || []).slice().sort((a, b) => (a.tag === 'Before' ? 0 : 1) - (b.tag === 'Before' ? 0 : 1));
-      return `<div class="svc"><div><div class="date">${esc(fmt(s.date))}</div><div class="muted">${esc(s.service)}</div></div>
-        ${noteBlock('What we did', s.workDone)}${noteBlock('What we found', s.found)}${noteBlock('Our recommendations', s.recommend)}
+      const c = s.chk || { work: [], checks: [], temps: {} }, t = c.temps || {}, flags = (c.checks || []).filter((x) => x.flag);
+      const OC = { Satisfactory: ['ok', 'Operating normally', 'Unit cleaned and basic operational checks completed. No obvious issues identified during the inspection.'], Attention: ['soon', 'Maintenance recommended', 'Unit is operational, but an issue was identified that may need further investigation.'], Unsatisfactory: ['over', 'Further investigation required', 'Unit has an operational fault, abnormal behaviour or visible issue that needs further assessment.'] }[c.outcome];
+      const groups = [...new Set((c.checks || []).map((x) => x.g))];
+      return `<div class="svc"><div><div class="date">${esc(fmt(s.date))}</div><div class="muted">${esc(c.tier ? c.tier + ' clean' : s.service)}</div></div>
+        ${OC ? `<div class="due ${OC[0]}"><span class="lbl">Result · ${esc(c.outcome)}</span><span class="res">${OC[1]}</span><span class="rl">${OC[2]}</span></div>` : ''}
+        ${c.work && c.work.length ? `<div class="note"><h3>What we did</h3><ul class="ticks">${c.work.map((w) => `<li>${esc(w)}</li>`).join('')}</ul></div>` : ''}
+        ${noteBlock(c.work && c.work.length ? 'Other work' : 'What we did', s.workDone)}
+        ${t.dA !== null && t.dA !== undefined ? `<div class="note"><h3>Cooling check</h3><p>After cleaning, the air coming out was <b>${esc(t.dA)}°C cooler</b> than the air going in${t.dB !== null && t.dB !== undefined ? ` (${esc(t.dB)}°C before cleaning)` : ''}. Around 8–12°C is a good general sign.</p></div>` : ''}
+        ${flags.length ? `<div class="note"><h3>Needs attention</h3><ul class="flags">${flags.map((x) => `<li><b>${esc(x.l)}:</b> ${esc(x.v)}</li>`).join('')}</ul></div>` : ''}
+        ${noteBlock('Comments', s.found)}${noteBlock('Our recommendations', s.recommend)}
+        ${groups.length ? `<details><summary>All checks (${c.checks.length})</summary>${groups.map((g) => `<h3 class="cg">${esc(g)}</h3><dl>${c.checks.filter((x) => x.g === g).map((x) => `<dt>${esc(x.l)}</dt><dd${x.flag ? ' class="fl"' : ''}>${esc(x.v)}</dd>`).join('')}</dl>`).join('')}</details>` : ''}
         ${photos.length ? `<div class="ph">${photos.map((p) => `<a href="${esc(media(p.id))}" target="_blank" rel="noopener"><img loading="lazy" src="${esc(media(p.id))}" alt="${esc(p.tag)} photo, ${esc(fmt(s.date))}"><span>${esc(p.tag)}</span></a>`).join('')}</div>` : ''}</div>`;
     }
     function render(rec) {
