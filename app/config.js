@@ -7,5 +7,5 @@ window.ZS_CONFIG = {
   // Must match the Authorised redirect URI in Google Cloud exactly.
   redirectUri: 'https://emciza.github.io/Zapsquad-jobs/',
   // Public API key, used only by the customer QR pages to read unit pages you've shared.
-  apiKey: ''
+  apiKey: 'AIzaSyBptkcRU5trbb4IEPQ6xMK7fPQWDu_8yQ8'
 };
