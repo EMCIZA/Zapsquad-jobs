@@ -49,7 +49,20 @@ Do this on a computer, signed in with your work Gmail.
    - Click **Create** and copy the **Client ID**. It ends in `.apps.googleusercontent.com`.
 7. Paste the Client ID into `app/config.js` between the quotes and commit. Or paste it into the app's **Settings** screen on each device.
 
-### 3. Put it on your iPhone
+### 3. API key for the customer QR pages (2 minutes)
+
+The page customers see when they scan a unit's sticker reads that unit's shared record from your Drive. It needs a public "API key".
+
+1. In the same Google Cloud project, go to **APIs & Services › Credentials › Create credentials › API key**.
+2. Click the new key to edit it:
+   - **Application restrictions:** Websites, and add `https://emciza.github.io/*`
+   - **API restrictions:** Restrict key, and tick **Google Drive API**
+   - Click **Save**.
+3. Copy the key into `app/config.js` on the `apiKey` line and commit.
+
+The key is meant to be public. It only lets pages on your GitHub site read the unit records and photos you've shared, and nothing else in your Drive.
+
+### 4. Put it on your iPhone
 
 1. Open `https://emciza.github.io/Zapsquad-jobs/` in **Safari**.
 2. Tap **Share › Add to Home Screen**.
@@ -67,6 +80,15 @@ Do the same in your computer's browser if you want to add or edit jobs there, or
 - **Copy Drive link:** a view-only link to the report you can paste into an email or text.
 - **Settings › Load jobs from Google Drive:** brings jobs onto a new phone or computer.
 - **Settings › Free up phone space:** removes uploaded photos from the phone. They reload from Google Drive when you open the job.
+
+## QR stickers on units
+
+- On a unit, tap **Make QR sticker**. Pick the label size, then **Print or share** and choose your label printer's app (or **Save image** and print from Photos).
+- Stick it on the side of the indoor unit. When the customer scans it with their phone camera they see that unit's page: brand, models and serials, next service due, a **Book next service** button, every service with what you did, found and recommend, and the before and after photos.
+- The customer page never shows customer names, phone numbers, addresses or prices.
+- Next time, tap **Scan existing sticker** on the unit in the new job. The unit's details fill in and the new service adds to its history. The sticker never needs replacing.
+- Set **Next service in** (6, 12, 18 or 24 months) on each unit. The due date counts from the job date.
+- Unit records live in **Google Drive › ZapSquad Jobs › Unit QR pages**, shared as "anyone with the link". Before and after photos of a unit with a sticker are shared the same way.
 
 ## Good to know
 

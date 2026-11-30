@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="en-AU">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Aircon service record · ZapSquad</title>
+  <meta name="description" content="Service history and next service due for this air conditioner, from ZapSquad.">
+  <meta name="robots" content="noindex, nofollow">
+  <meta name="theme-color" content="#0b2340">
+  <link rel="icon" href="../icons/icon-192.png" type="image/png">
+  <link rel="apple-touch-icon" href="../icons/icon-180.png">
+  <style>
+    :root{--navy:#0b2340;--ink:#13263f;--muted:#5a6b80;--sky:#eef5fb;--line:#dbe5ef;--blue:#1561bd;--sun:#ffc845;--ok:#1b7a3d;--okbg:#e5f5ea;--warn:#8a5a00;--warnbg:#fff4d6;--bad:#b3261e;--badbg:#fde8e6}
+    *{box-sizing:border-box}
+    html{-webkit-text-size-adjust:100%}
+    body{margin:0;background:var(--sky);color:var(--ink);font:16px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif}
+    .bar{background:var(--navy);color:#fff;padding:calc(14px + env(safe-area-inset-top)) 16px 14px}
+    .bar-in,.wrap{max-width:640px;margin:0 auto}
+    .brand{font-weight:900;font-size:22px;letter-spacing:.5px}.brand b{color:var(--sun)}
+    .bar small{display:block;color:#c9d6e6;font-size:14px}
+    .wrap{padding:16px 16px 40px;display:grid;gap:14px}
+    .card{background:#fff;border:1px solid var(--line);border-radius:18px;padding:18px;display:grid;gap:12px;min-width:0}
+    h1,h2,h3{margin:0;line-height:1.2}h1{font-size:26px;overflow-wrap:anywhere}h2{font-size:19px}h3{font-size:16px}
+    p{margin:0}.muted{color:var(--muted)}
+    .due{border-radius:14px;padding:14px;display:grid;gap:2px}
+    .due .lbl{font-size:13px;font-weight:800;text-transform:uppercase;letter-spacing:.06em}
+    .due .when{font-size:28px;font-weight:900;line-height:1.15}
+    .due.ok{background:var(--okbg);color:var(--ok)}.due.soon{background:var(--warnbg);color:var(--warn)}.due.over{background:var(--badbg);color:var(--bad)}
+    .btns{display:flex;flex-wrap:wrap;gap:10px}
+    .btn{display:inline-flex;align-items:center;justify-content:center;min-height:50px;padding:12px 20px;border-radius:99px;font-weight:800;font-size:16px;text-decoration:none;border:2px solid var(--blue);background:var(--blue);color:#fff;flex:1 1 160px}
+    .btn.sun{background:var(--sun);border-color:var(--sun);color:var(--navy)}
+    .btn.ghost{background:#fff;color:var(--ink);border-color:var(--line)}
+    .btn:focus-visible,a:focus-visible,summary:focus-visible{outline:3px solid var(--sun);outline-offset:2px}
+    dl{display:grid;grid-template-columns:auto 1fr;gap:6px 14px;margin:0}
+    dt{color:var(--muted);font-size:14px}dd{margin:0;font-weight:700;overflow-wrap:anywhere}
+    .svc{display:grid;gap:10px}
+    .svc .date{font-weight:900;font-size:18px}
+    .note h3{font-size:14px;color:var(--muted);font-weight:800;text-transform:uppercase;letter-spacing:.05em;margin-bottom:2px}
+    .note p{white-space:pre-line}
+    .ph{display:grid;grid-template-columns:repeat(2,1fr);gap:8px}
+    .ph a{display:block;position:relative;border-radius:12px;overflow:hidden;background:#dfe7ef;aspect-ratio:4/3}
+    .ph img{width:100%;height:100%;object-fit:cover;display:block}
+    .ph span{position:absolute;left:8px;top:8px;background:rgba(11,35,64,.85);color:#fff;font-size:12px;font-weight:800;padding:3px 9px;border-radius:99px}
+    details{border-top:1px solid var(--line);padding-top:10px}
+    summary{cursor:pointer;font-weight:800;padding:4px 0}
+    details .svc{padding:10px 0 4px}
+    ul{margin:0;padding-left:20px;display:grid;gap:6px}
+    .foot{text-align:center;color:var(--muted);font-size:13px;display:grid;gap:4px}
+    .foot a{color:var(--blue);font-weight:700}
+    .skel{height:120px;border-radius:14px;background:linear-gradient(90deg,#eef2f6,#f7f9fb,#eef2f6);background-size:200% 100%;animation:sk 1.2s infinite}
+    @keyframes sk{to{background-position:-200% 0}}
+    @media (prefers-reduced-motion:reduce){.skel{animation:none}}
+  </style>
+</head>
+<body>
+  <header class="bar"><div class="bar-in"><div class="brand">ZAP<b>SQUAD</b></div><small>Air conditioner service record</small></div></header>
+  <main class="wrap" id="main"><div class="card" aria-busy="true"><div class="skel"></div><p class="muted">Loading this unit's service record…</p></div></main>
+  <script src="../config.js"></script>
+  <script>
+  (() => {
+    'use strict';
+    const BIZ = { phone: '0458 003 405', tel: '0458003405', email: 'Info@zapsquad.com.au', web: 'https://zapsquad.com.au', insta: 'https://instagram.com/_zap_squad_',
+      review: 'https://g.page/r/CaIxyah3EF9OEAE/review', lic: 'QLD Electrical Contractor Licence No. 1513541 · Refrigerant Handling Licence' };
+    const KEY = (window.ZS_CONFIG || {}).apiKey || '';
+    const API = 'https://www.googleapis.com/drive/v3/files/';
+    const main = document.getElementById('main');
+    const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    const day = (s) => { const [y, m, d] = String(s || '').split('-').map(Number); return y ? new Date(y, m - 1, d || 1) : null; };
+    const fmt = (s, o) => { const d = day(s); return d ? d.toLocaleDateString('en-AU', o || { day: 'numeric', month: 'long', year: 'numeric' }) : ''; };
+    const media = (id) => API + encodeURIComponent(id) + '?alt=media&key=' + encodeURIComponent(KEY);
+    const id = (new URLSearchParams(location.search).get('id') || '').replace(/[^\w-]/g, '');
+    const contact = `<div class="btns"><a class="btn" href="tel:${BIZ.tel}">Call ${BIZ.phone}</a><a class="btn ghost" href="sms:${BIZ.tel}">Send a text</a></div>`;
+    const footer = `<footer class="foot"><p><b>ZapSquad</b> · Aircon cleaning &amp; electrical · North Brisbane</p>
+      <p><a href="tel:${BIZ.tel}">${BIZ.phone}</a> · <a href="mailto:${BIZ.email}">${BIZ.email}</a></p>
+      <p><a href="${BIZ.web}">zapsquad.com.au</a> · <a href="${BIZ.insta}">Instagram</a></p><p>${BIZ.lic}</p></footer>`;
+    const fail = (msg) => { document.title = 'Service record · ZapSquad'; main.innerHTML = `<div class="card"><h1>We couldn't load this record</h1><p class="muted">${esc(msg)}</p>${contact}</div>${footer}`; };
+
+    if (!id) return fail("This link is missing the unit's code. Give us a call and we'll sort it out.");
+    if (!KEY) return fail("This service record isn't switched on yet. Give us a call for your unit's history.");
+
+    fetch(API + encodeURIComponent(id) + '?alt=media&key=' + encodeURIComponent(KEY))
+      .then((r) => { if (!r.ok) throw new Error(r.status); return r.json(); })
+      .then(render)
+      .catch(() => fail("It may not be uploaded yet, or the connection dropped. Try again in a moment, or give us a call."));
+
+    function noteBlock(title, text) { return text ? `<div class="note"><h3>${title}</h3><p>${esc(text)}</p></div>` : ''; }
+    function svcBlock(s) {
+      const photos = (s.photos || []).slice().sort((a, b) => (a.tag === 'Before' ? 0 : 1) - (b.tag === 'Before' ? 0 : 1));
+      return `<div class="svc"><div><div class="date">${esc(fmt(s.date))}</div><div class="muted">${esc(s.service)}</div></div>
+        ${noteBlock('What we did', s.workDone)}${noteBlock('What we found', s.found)}${noteBlock('Our recommendations', s.recommend)}
+        ${photos.length ? `<div class="ph">${photos.map((p) => `<a href="${esc(media(p.id))}" target="_blank" rel="noopener"><img loading="lazy" src="${esc(media(p.id))}" alt="${esc(p.tag)} photo, ${esc(fmt(s.date))}"><span>${esc(p.tag)}</span></a>`).join('')}</div>` : ''}</div>`;
+    }
+    function render(rec) {
+      const u = rec.unit || {}, svcs = rec.services || [], last = svcs[0];
+      const name = [u.room, u.brand].filter(Boolean).join(' · ') || 'Your air conditioner';
+      document.title = `${name} · Service record · ZapSquad`;
+      const due = day(rec.nextDue), now = new Date(); now.setHours(0, 0, 0, 0);
+      const daysLeft = due ? Math.round((due - now) / 864e5) : null;
+      const cls = daysLeft == null ? 'ok' : daysLeft < 0 ? 'over' : daysLeft <= 45 ? 'soon' : 'ok';
+      const state = daysLeft == null ? '' : daysLeft < 0 ? 'Due now' : daysLeft <= 45 ? 'Due soon' : 'Not due yet';
+      const smsBody = `Hi ZapSquad, I'd like to book my next aircon service. Unit: ${[u.room, u.brand, u.indoorModel].filter(Boolean).join(', ')}. Last serviced ${fmt(last && last.date)}.`;
+      const book = `sms:${BIZ.tel}${/iPhone|iPad|iPod|Macintosh/.test(navigator.userAgent) ? '&' : '?'}body=${encodeURIComponent(smsBody)}`;
+      const details = [['Brand', u.brand], ['Indoor model', u.indoorModel], ['Indoor serial', u.indoorSerial], ['Outdoor model', u.outdoorModel], ['Outdoor serial', u.outdoorSerial]].filter((x) => x[1]);
+      main.innerHTML = `
+      <section class="card" aria-labelledby="h1"><h1 id="h1">${esc(name)}</h1>
+        ${due ? `<div class="due ${cls}"><span class="lbl">Next service due · ${state}</span><span class="when">${esc(fmt(rec.nextDue, { month: 'long', year: 'numeric' }))}</span></div>` : ''}
+        <div class="btns"><a class="btn sun" href="${esc(book)}">Book next service</a><a class="btn ghost" href="tel:${BIZ.tel}">Call ${BIZ.phone}</a></div>
+        ${details.length ? `<dl>${details.map((d) => `<dt>${d[0]}</dt><dd>${esc(d[1])}</dd>`).join('')}</dl>` : ''}</section>
+      ${last ? `<section class="card"><h2>Latest service</h2>${svcBlock(last)}
+        ${svcs.length > 1 ? `<details><summary>Earlier services (${svcs.length - 1})</summary>${svcs.slice(1).map(svcBlock).join('<hr style="border:0;border-top:1px solid var(--line);margin:6px 0">')}</details>` : ''}</section>` : ''}
+      <section class="card"><h2>Keeping your aircon healthy</h2><ul>
+        <li>Clean the filters every 2–4 weeks when you're using it a lot. Rinse them in lukewarm water and let them dry in the shade.</li>
+        <li>Keep about half a metre clear around the outdoor unit, free of plants, leaves and stored items.</li>
+        <li>A musty smell, water dripping, or weaker airflow usually means it's time for a clean.</li>
+        <li>Setting cooling to 24–25°C keeps you comfortable and saves power.</li></ul></section>
+      <section class="card"><h2>Happy with the service?</h2><p class="muted">A quick Google review really helps a local business like ours.</p>
+        <div class="btns"><a class="btn ghost" href="${BIZ.review}" target="_blank" rel="noopener">Leave a Google review</a></div></section>
+      ${footer}`;
+    }
+  })();
+  </script>
+</body>
+</html>

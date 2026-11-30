@@ -8,7 +8,7 @@ const BIZ = { name: 'ZapSquad', phone: '0458 003 405', email: 'Info@zapsquad.com
 const SERVICES = ['Aircon clean (basic)', 'Aircon clean (major)', 'Aircon service check', 'Aircon installation', 'Electrical work', 'Smoke alarms', 'Other'];
 const STATUSES = ['Booked', 'Done', 'Follow-up'];
 const SUBURBS = ['Kurwongbah', 'Petrie', 'Kallangur', 'Murrumba Downs', 'Griffin', 'North Lakes', 'Dakabin', 'Narangba', 'Lawnton', 'Strathpine', 'Brendale', 'Mango Hill'];
-const VERSION = '1.3 (drafts)';
+const VERSION = '1.4 (QR stickers)';
 const SCOPE = 'https://www.googleapis.com/auth/drive.file';
 const REDIRECT = CFG.redirectUri || (location.origin + location.pathname.replace(/index\.html$/, ''));
 
@@ -21,7 +21,7 @@ const uid = () => (crypto.randomUUID ? crypto.randomUUID() : 'j' + Date.now().to
 const clean = (s, n = 40) => String(s || '').replace(/[\\/:*?"<>|#%{}~&]+/g, '').replace(/\s+/g, ' ').trim().slice(0, n);
 const store = { get: (k) => { try { return localStorage.getItem(k); } catch (e) { return null; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch (e) {} }, del: (k) => { try { localStorage.removeItem(k); } catch (e) {} } };
 const clientId = () => CFG.clientId || store.get('zs.clientId') || '';
-const blankUnit = () => ({ room: '', brand: '', indoorModel: '', indoorSerial: '', outdoorModel: '', outdoorSerial: '', notes: '' });
+const blankUnit = () => ({ room: '', brand: '', indoorModel: '', indoorSerial: '', outdoorModel: '', outdoorSerial: '', notes: '', nextMonths: '12' });
 const blankJob = () => ({ id: uid(), date: today(), status: 'Booked', service: SERVICES[0], customer: { name: '', phone: '', email: '', address: '', suburb: '' },
   price: '', paid: 'Unpaid', payMethod: '', units: [blankUnit()], photos: [], workDone: '', issues: '', recommend: '',
   createdAt: Date.now(), updatedAt: Date.now(), folder: '', synced: false });
@@ -121,6 +121,168 @@ async function trash(id) {
   if (!r.ok && r.status !== 404) throw new Error('Trash failed ' + r.status);
 }
 
+/* ───────── unit QR stickers: a public page per unit with its service history ───────── */
+const PUBLIC_BASE = REDIRECT.replace(/[^/]*$/, '') + 'u/?id=';
+const unitUrl = (id) => PUBLIC_BASE + encodeURIComponent(id);
+const MONTHS = ['6', '12', '18', '24'];
+function addMonths(ds, m) { const [y, mo, d] = String(ds || today()).split('-').map(Number); const t = new Date(y, mo - 1 + Number(m || 12), 1); const last = new Date(t.getFullYear(), t.getMonth() + 1, 0).getDate(); t.setDate(Math.min(d || 1, last)); return `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}-${String(t.getDate()).padStart(2, '0')}`; }
+const nextDue = (j, u) => addMonths(j.date, u.nextMonths || 12);
+const unitLabel = (u, i) => [u.room, u.brand].filter(Boolean).join(' · ') || `Unit ${i + 1}`;
+const loaded = {};
+function loadScript(src) { return loaded[src] || (loaded[src] = new Promise((ok, no) => { const s = document.createElement('script'); s.src = src; s.onload = ok; s.onerror = () => { delete loaded[src]; no(new Error('load')); }; document.head.appendChild(s); })); }
+
+// Drive can hand out file IDs in advance, so a sticker can be made with no signal and its page published later.
+const readPool = () => { try { return JSON.parse(store.get('zs.idpool') || '[]'); } catch (e) { return []; } };
+async function topUpIds() {
+  const pool = readPool(); if (pool.length >= 6 || !connected()) return;
+  const r = await gd(`${API}/files/generateIds?count=12&space=drive&type=files`); if (!r.ok) return;
+  store.set('zs.idpool', JSON.stringify(readPool().concat((await r.json()).ids || [])));
+}
+async function takeId() {
+  if (!readPool().length && connected() && navigator.onLine) { try { await topUpIds(); } catch (e) {} }
+  const pool = readPool(); const id = pool.shift(); store.set('zs.idpool', JSON.stringify(pool)); return id;
+}
+const unitPhotos = (j, i) => (j.photos || []).filter((p) => (p.tag === 'Before' || p.tag === 'After') && (!p.unit || String(p.unit) === String(i + 1)));
+async function makePublic(id) {
+  const r = await gd(`${API}/files/${id}/permissions?fields=id`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ role: 'reader', type: 'anyone' }) });
+  if (!r.ok) throw new Error('Share failed ' + r.status);
+}
+async function recFolder() {
+  let id = store.get('zs.recFolder'); if (id) return id;
+  const root = await rootId();
+  const f = await findFiles(`'${root}' in parents and appProperties has { key='zsrec' and value='1' } and trashed=false`);
+  id = f.length ? f[0].id : await makeFolder('Unit QR pages', root, { zsrec: '1' });
+  store.set('zs.recFolder', id); return id;
+}
+function buildRecord(recId, all) {
+  const hist = [], now = today();
+  for (const j of all) (j.units || []).forEach((u, i) => { if (u.recId === recId && (j.date || '') <= now) hist.push({ j, u, i }); });
+  if (!hist.length) return null;
+  hist.sort((a, b) => (b.j.date || '').localeCompare(a.j.date || '') || (b.j.updatedAt || 0) - (a.j.updatedAt || 0));
+  const { j: lj, u: lu } = hist[0];
+  return { v: 1, id: recId, updated: new Date().toISOString(),
+    unit: { room: lu.room || '', brand: lu.brand || '', indoorModel: lu.indoorModel || '', indoorSerial: lu.indoorSerial || '', outdoorModel: lu.outdoorModel || '', outdoorSerial: lu.outdoorSerial || '' },
+    nextDue: nextDue(lj, lu),
+    services: hist.map(({ j, u, i }) => ({ date: j.date, service: j.service || '', workDone: j.workDone || '', found: [u.notes, j.issues].filter(Boolean).join('\n'), recommend: j.recommend || '',
+      photos: unitPhotos(j, i).filter((p) => p.fileId && p.shared).map((p) => ({ tag: p.tag, id: p.fileId })) })) };
+}
+async function publishUnit(recId) {
+  const all = await allLocal();
+  for (const j of all) {
+    let changed = false;
+    for (const [i, u] of (j.units || []).entries()) {
+      if (u.recId !== recId) continue;
+      for (const p of unitPhotos(j, i)) if (p.fileId && !p.shared) { await makePublic(p.fileId); p.shared = true; changed = true; }
+    }
+    if (changed) await saveLocal(j);
+  }
+  const rec = buildRecord(recId, all); if (!rec) return;
+  const blob = new Blob([JSON.stringify(rec)], { type: 'application/json' });
+  const hdr = { 'Content-Type': 'application/json; charset=UTF-8', 'X-Upload-Content-Type': 'application/json' };
+  let init = await gd(`${UP}/files/${recId}?uploadType=resumable&fields=id`, { method: 'PATCH', headers: hdr, body: '{}' });
+  if (init.status === 404) {
+    init = await gd(`${UP}/files?uploadType=resumable&fields=id`, { method: 'POST', headers: hdr,
+      body: JSON.stringify({ id: recId, name: clean(`${rec.unit.room || 'Unit'} ${rec.unit.brand} ${recId.slice(-6)}`, 60) + '.json', parents: [await recFolder()], appProperties: { zsunit: '1' } }) });
+  }
+  if (!init.ok) throw new Error('Unit page start failed ' + init.status);
+  const r = await fetch(init.headers.get('Location'), { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: blob });
+  if (!r.ok) throw new Error('Unit page failed ' + r.status);
+  const pub = readSet('zs.recpub'); if (!pub.has(recId)) { await makePublic(recId); pub.add(recId); store.set('zs.recpub', JSON.stringify([...pub])); }
+}
+function readSet(k) { try { return new Set(JSON.parse(store.get(k) || '[]')); } catch (e) { return new Set(); } }
+
+/* sticker image: black on white so it prints sharply on thermal label printers */
+const FORMATS = {
+  wide: { name: '50 × 30 mm', w: 50, h: 30, qr: 'left' },
+  square: { name: '40 × 40 mm', w: 40, h: 40, qr: 'top' },
+  tape: { name: '24 mm tape', w: 64, h: 24, qr: 'left' }
+};
+function drawLabel(fmtKey, url, label) {
+  const f = FORMATS[fmtKey] || FORMATS.wide, PX = 16, W = f.w * PX, H = f.h * PX;
+  const cv = document.createElement('canvas'); cv.width = W; cv.height = H; const g = cv.getContext('2d');
+  g.fillStyle = '#fff'; g.fillRect(0, 0, W, H);
+  const q = window.qrcode(0, 'Q'); q.addData(url); q.make(); const n = q.getModuleCount();
+  const box = f.qr === 'left' ? H : Math.round(H * 0.66), mod = Math.floor(box / (n + 6)), size = mod * n;
+  const qx = f.qr === 'left' ? Math.round((box - size) / 2) : Math.round((W - size) / 2), qy = f.qr === 'left' ? Math.round((H - size) / 2) : mod * 3;
+  g.fillStyle = '#000'; for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) if (q.isDark(r, c)) g.fillRect(qx + c * mod, qy + r * mod, mod, mod);
+  const lines = [['ZAPSQUAD', 900, 1.25], ['Scan for service', 600, 0.8], ['history & next due', 600, 0.8], [label, 800, 0.85], [BIZ.phone, 800, 1]].filter((l) => l[0]);
+  let tx, ty, tw, th;
+  if (f.qr === 'left') { tx = box + PX * 0.5; tw = W - tx - PX * 1.5; ty = PX * 2; th = H - PX * 4; }
+  else { tx = PX * 2; tw = W - PX * 4; ty = qy + size + mod * 2; th = H - ty - PX * 1.5; lines.splice(1, 2, ['Scan for service history', 600, 0.8]); }
+  const total = lines.reduce((s, l) => s + l[2], 0) * 1.22;
+  g.textBaseline = 'top'; g.textAlign = f.qr === 'left' ? 'left' : 'center';
+  let y = ty, base = th / total;
+  for (const [t, wt, rel] of lines) {
+    let fs = base * rel; g.font = `${wt} ${fs}px -apple-system, "Helvetica Neue", Arial, sans-serif`;
+    let txt = t; while (g.measureText(txt).width > tw && fs > 10) { fs -= 1; g.font = `${wt} ${fs}px -apple-system, "Helvetica Neue", Arial, sans-serif`; }
+    while (g.measureText(txt).width > tw && txt.length > 3) txt = txt.slice(0, -2) + '…';
+    g.fillText(txt, f.qr === 'left' ? tx : W / 2, y); y += base * rel * 1.22;
+  }
+  return cv;
+}
+async function showSticker(id, label) {
+  try { await loadScript('lib/qrcode.js'); } catch (e) { alertBox('The QR maker needs signal the first time. Try again with signal.'); return; }
+  let fmt = store.get('zs.labelFmt') || 'wide';
+  const url = unitUrl(id), ov = document.createElement('div'); ov.className = 'overlay'; ov.setAttribute('role', 'dialog'); ov.setAttribute('aria-label', 'QR sticker');
+  const paint = () => {
+    const cv = drawLabel(fmt, url, label);
+    ov.innerHTML = `<div class="sheet"><div class="row between"><h2>QR sticker</h2><button class="btn ghost small" type="button" data-x>Close</button></div>
+      <p class="note">For <b>${esc(label)}</b>. Print it, stick it on the side of the indoor unit, and the customer can scan it any time.</p>
+      <div class="chips" role="group" aria-label="Label size">${Object.entries(FORMATS).map(([k, v]) => `<button type="button" class="chip" data-fmt="${k}" aria-pressed="${k === fmt}">${v.name}</button>`).join('')}</div>
+      <div class="lbl-prev"><img alt="QR sticker preview" src="${cv.toDataURL('image/png')}"></div>
+      <div class="row"><button class="btn" type="button" data-share>Print or share</button><a class="btn ghost" download="ZapSquad QR ${esc(clean(label, 30))}.png" href="${cv.toDataURL('image/png')}">Save image</a><a class="btn ghost" href="${esc(url)}" target="_blank" rel="noopener">Open customer page</a></div>
+      <p class="note">Tap <b>Print or share</b>, then choose your label printer's app, or <b>Save Image</b> and print it from Photos in the printer app. The page goes live once the job is saved and uploaded.</p>
+      <p class="status" id="stStatus" role="status" aria-live="polite"></p></div>`;
+    ov.querySelector('[data-share]').onclick = () => cv.toBlob(async (b) => {
+      const file = new File([b], `ZapSquad QR ${clean(label, 30)}.png`, { type: 'image/png' });
+      try { if (navigator.canShare && navigator.canShare({ files: [file] })) await navigator.share({ files: [file] }); else throw Object.assign(new Error(), { name: 'NoShare' }); }
+      catch (e) { if (e.name !== 'AbortError') { const s = ov.querySelector('#stStatus'); s.textContent = 'Sharing isn\'t available here. Use Save image instead.'; s.className = 'status err'; } }
+    }, 'image/png');
+  };
+  ov.addEventListener('click', (e) => { const t = e.target.closest('button'); if (!t && e.target !== ov) return; if (e.target === ov || (t && t.hasAttribute('data-x'))) { ov.remove(); return; } if (t && t.dataset.fmt) { fmt = t.dataset.fmt; store.set('zs.labelFmt', fmt); paint(); } });
+  paint(); document.body.appendChild(ov);
+}
+function alertBox(msg) { const ov = document.createElement('div'); ov.className = 'overlay'; ov.innerHTML = `<div class="sheet"><p>${esc(msg)}</p><div class="row"><button class="btn" type="button">OK</button></div></div>`; ov.onclick = (e) => { if (e.target === ov || e.target.closest('button')) ov.remove(); }; document.body.appendChild(ov); }
+
+/* scan an existing sticker to bring a unit's details into this job */
+function idFromText(t) { const m = /[?&]id=([\w-]{10,})/.exec(String(t || '')); return m ? decodeURIComponent(m[1]) : ''; }
+async function scanSticker(i) {
+  try { await loadScript('lib/jsQR.js'); } catch (e) { alertBox('The scanner needs signal the first time. Try again with signal.'); return; }
+  const ov = document.createElement('div'); ov.className = 'overlay'; ov.setAttribute('role', 'dialog'); ov.setAttribute('aria-label', 'Scan QR sticker');
+  ov.innerHTML = `<div class="sheet"><div class="row between"><h2>Scan sticker</h2><button class="btn ghost small" type="button" data-x>Cancel</button></div>
+    <div class="scanbox"><video playsinline muted></video><span class="aim"></span></div>
+    <p class="note" id="scNote">Point the camera at the ZapSquad sticker on the unit.</p>
+    <label class="btn ghost">Use a photo instead<input type="file" accept="image/*" hidden></label></div>`;
+  document.body.appendChild(ov);
+  const video = ov.querySelector('video'), note = ov.querySelector('#scNote'), cv = document.createElement('canvas'), g = cv.getContext('2d', { willReadFrequently: true });
+  let stream = null, done = false;
+  const stop = () => { done = true; if (stream) stream.getTracks().forEach((t) => t.stop()); ov.remove(); };
+  const tryImage = (src, w, h) => { const s = Math.min(1, 900 / Math.max(w, h)); cv.width = Math.round(w * s); cv.height = Math.round(h * s); g.drawImage(src, 0, 0, cv.width, cv.height); const d = g.getImageData(0, 0, cv.width, cv.height); const r = window.jsQR(d.data, d.width, d.height); return r && r.data; };
+  const found = (text) => { const id = idFromText(text); if (!id) { note.textContent = "That QR code isn't a ZapSquad unit sticker."; note.className = 'status err'; return false; } stop(); linkUnit(i, id); return true; };
+  ov.addEventListener('click', (e) => { if (e.target === ov || e.target.closest('[data-x]')) stop(); });
+  ov.querySelector('input[type=file]').addEventListener('change', async (e) => {
+    const f = e.target.files[0]; if (!f) return;
+    try { const bm = await createImageBitmap(f); const t = tryImage(bm, bm.width, bm.height); if (!t || !found(t)) { if (!t) { note.textContent = "Couldn't find a QR code in that photo. Get closer and try again."; note.className = 'status err'; } } } catch (err) { note.textContent = "Couldn't read that photo."; note.className = 'status err'; }
+  });
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' }, audio: false });
+    if (done) { stream.getTracks().forEach((t) => t.stop()); return; }
+    video.srcObject = stream; await video.play();
+    const tick = () => { if (done) return; if (video.videoWidth) { const t = tryImage(video, video.videoWidth, video.videoHeight); if (t && found(t)) return; } requestAnimationFrame(tick); };
+    tick();
+  } catch (e) { note.textContent = 'The camera isn\'t available. Allow camera access in Settings, or use a photo instead.'; note.className = 'status err'; }
+}
+async function linkUnit(i, id) {
+  const u = draft.units[i]; let src = null;
+  if (draft.units.some((x, k) => k !== i && x.recId === id)) { alertBox('That sticker is already linked to another unit in this job.'); return; }
+  for (const j of jobs) for (const x of j.units || []) if (x.recId === id && (!src || (j.date || '') > src.date)) src = { date: j.date || '', u: x };
+  if (src) Object.assign(u, { room: src.u.room || u.room, brand: src.u.brand || u.brand, indoorModel: src.u.indoorModel || u.indoorModel, indoorSerial: src.u.indoorSerial || u.indoorSerial, outdoorModel: src.u.outdoorModel || u.outdoorModel, outdoorSerial: src.u.outdoorSerial || u.outdoorSerial, nextMonths: src.u.nextMonths || u.nextMonths });
+  else if (CFG.apiKey && navigator.onLine) {
+    try { const r = await fetch(`${API}/files/${encodeURIComponent(id)}?alt=media&key=${encodeURIComponent(CFG.apiKey)}`); if (r.ok) { const rec = await r.json(); for (const k of ['room', 'brand', 'indoorModel', 'indoorSerial', 'outdoorModel', 'outdoorSerial']) if (rec.unit && rec.unit[k]) u[k] = rec.unit[k]; } } catch (e) {}
+  }
+  u.recId = id; view.linked = i; markDirty(); renderEdit();
+}
+
 /* ───────── sync ───────── */
 let syncing = false, flash = '';
 function folderName(j) { const c = j.customer || {}; return clean(`${j.date} ${c.suburb || ''} ${c.name || 'job'}`, 60) + ' ' + j.id.slice(0, 4); }
@@ -136,12 +298,14 @@ async function syncJob(j) {
   }
   j.jsonId = await putFile({ name: 'job.json', parent: j.folderId, mime: 'application/json', fileId: j.jsonId, props: { zsjson: '1' },
     blob: new Blob([JSON.stringify(publicJob(j), null, 1)], { type: 'application/json' }) });
-  j.synced = true; await saveLocal(j);
+  await saveLocal(j);
+  for (const u of j.units || []) if (u.recId) await publishUnit(u.recId);
+  j = (await allLocal()).find((x) => x.id === j.id) || j; j.synced = true; await saveLocal(j);
 }
 async function syncAll() {
   if (syncing || !connected() || !navigator.onLine) { updateSync(); return; }
   syncing = true; updateSync();
-  try { for (const j of (await allLocal()).filter((x) => !x.synced)) await syncJob(j); if (/^(Connect Google Drive again|Upload paused)/.test(flash)) flash = ''; }
+  try { for (const j of (await allLocal()).filter((x) => !x.synced)) await syncJob(j); await topUpIds(); if (/^(Connect Google Drive again|Upload paused)/.test(flash)) flash = ''; }
   catch (e) { flash = e.code === 'signin' ? 'Connect Google Drive again to keep uploading.' : 'Upload paused. It will try again shortly.'; }
   syncing = false; await refresh(); updateSync();
 }
@@ -289,7 +453,8 @@ function kv(rows) { const r = rows.filter((x) => x[1]); return r.length ? `<dl c
 function renderDetail() {
   const j = jobs.find((x) => x.id === view.id); if (!j) { go({ name: 'list' }); return; }
   setBar(true, 'Jobs'); const c = j.customer || {};
-  const units = (j.units || []).map((u, i) => `<div class="unit"><h3 style="font-size:16px">Unit ${i + 1}${u.room ? ' · ' + esc(u.room) : ''}</h3>${kv([['Brand', u.brand], ['Indoor model', u.indoorModel], ['Indoor serial', u.indoorSerial], ['Outdoor model', u.outdoorModel], ['Outdoor serial', u.outdoorSerial], ['Notes', u.notes]]) || '<p class="note">No details.</p>'}</div>`).join('');
+  const units = (j.units || []).map((u, i) => `<div class="unit"><h3 style="font-size:16px">Unit ${i + 1}${u.room ? ' · ' + esc(u.room) : ''}</h3>${kv([['Brand', u.brand], ['Indoor model', u.indoorModel], ['Indoor serial', u.indoorSerial], ['Outdoor model', u.outdoorModel], ['Outdoor serial', u.outdoorSerial], ['Notes', u.notes], ['Next service due', fmtDate(nextDue(j, u))]]) || '<p class="note">No details.</p>'}
+    <div class="qrrow">${u.recId ? `<span class="qrok">QR sticker ✓</span><button class="btn ghost small" type="button" data-sticker="${i}">Print sticker</button><a class="btn ghost small" href="${esc(unitUrl(u.recId))}" target="_blank" rel="noopener">Customer page</a>` : `<button class="btn ghost small" type="button" data-mkqr="${i}">Make QR sticker</button>`}</div></div>`).join('');
   const ph = (t) => { const ps = (j.photos || []).filter((p) => p.tag === t); return ps.length ? `<h3 style="font-size:16px">${t} (${ps.length})</h3><div class="ph-grid">${ps.map((p) => `<figure class="ph"><img data-pid="${esc(p.pid)}" alt="${esc(t)} photo">${p.unit ? `<span class="u">Unit ${esc(p.unit)}</span>` : ''}${p.uploaded ? '' : '<span class="c">Not uploaded</span>'}</figure>`).join('')}</div>` : ''; };
   const photos = ph('Before') + ph('After') + ph('Other');
   app.innerHTML = `
@@ -317,7 +482,11 @@ function renderEdit() {
     <div class="g2">${field('Room or location', `units.${i}.room`, u.room, 'text', 'placeholder="Main bedroom"')}${field('Brand', `units.${i}.brand`, u.brand, 'text', 'placeholder="Daikin"')}
     ${field('Indoor model', `units.${i}.indoorModel`, u.indoorModel, 'text', 'autocapitalize="characters"')}${field('Indoor serial', `units.${i}.indoorSerial`, u.indoorSerial, 'text', 'autocapitalize="characters"')}
     ${field('Outdoor model', `units.${i}.outdoorModel`, u.outdoorModel, 'text', 'autocapitalize="characters"')}${field('Outdoor serial', `units.${i}.outdoorSerial`, u.outdoorSerial, 'text', 'autocapitalize="characters"')}</div>
-    ${area('Condition notes', `units.${i}.notes`, u.notes, 'Mould on coil, fan barrel dirty, drain slow')}</div>`).join('');
+    ${area('Condition notes', `units.${i}.notes`, u.notes, 'Mould on coil, fan barrel dirty, drain slow')}
+    <div class="g2"><label class="f">Next service in<select data-p="units.${i}.nextMonths">${MONTHS.map((m) => `<option value="${m}"${String(u.nextMonths || '12') === m ? ' selected' : ''}>${m} months</option>`).join('')}</select></label>
+      <div class="f"><span>Next service due</span><b class="due">${esc(fmtDate(nextDue(j, u)))}</b></div></div>
+    <div class="qrrow">${u.recId ? `<span class="qrok">${view.linked === i ? 'Linked to the sticker on this unit ✓' : 'QR sticker linked ✓'}</span><button class="btn ghost small" type="button" data-sticker="${i}">Print sticker</button>`
+      : `<button class="btn ghost small" type="button" data-scan="${i}">Scan existing sticker</button><button class="btn ghost small" type="button" data-mkqr="${i}">Make QR sticker</button>`}</div></div>`).join('');
   const unitPick = j.units.length > 1 ? `<label class="f" style="max-width:240px">New photos are for<select id="phUnit"><option value="">All units</option>${j.units.map((u, i) => `<option value="${i + 1}"${String(view.phUnit || '') === String(i + 1) ? ' selected' : ''}>Unit ${i + 1}${u.room ? ' · ' + esc(u.room) : ''}</option>`).join('')}</select></label>` : '';
   const photos = j.photos.length ? `<div class="ph-grid">${j.photos.map((p, i) => `<figure class="ph"><img data-pid="${esc(p.pid)}" alt="${esc(p.tag)} photo"><span class="t ${esc(p.tag)}">${esc(p.tag)}</span>${p.unit ? `<span class="u">Unit ${esc(p.unit)}</span>` : ''}<button type="button" class="x" data-rmph="${i}" aria-label="Remove photo">✕</button></figure>`).join('')}</div>` : '<p class="note">Take photos, or pick them from your library or Files.</p>';
   app.innerHTML = `
@@ -340,11 +509,12 @@ function renderEdit() {
     <p class="status" id="phStatus" role="status" aria-live="polite"></p>
     ${photos}</div>
   <div class="card"><h2>Notes</h2>
+    <p class="note">Units with a QR sticker show their condition notes, and these notes, on the customer's QR page. Prices and customer details are never shown there.</p>
     ${area('Work done', 'workDone', j.workDone, 'Covers off, coil and fan barrel washed, filters cleaned, tested')}
     ${area('Issues found', 'issues', j.issues, 'Heavy mould on fan barrel, drain line partly blocked')}
     ${area('Recommended', 'recommend', j.recommend, 'Clean again in 12 months')}</div>
   <div class="savebar"><div class="row"><span class="status" id="saveStatus" role="status" aria-live="polite">${dirty ? 'Draft kept on this phone' : ''}</span><span class="sb-btns"><button class="btn ghost" type="button" data-act="savedraft" ${busy ? 'disabled' : ''}>Save draft</button><button class="btn" type="button" data-act="save" ${busy ? 'disabled' : ''}>${busy ? 'Adding photos…' : 'Save job'}</button></span></div></div>`;
-  app.querySelectorAll('[data-p]').forEach((el) => ['input', 'change', 'blur'].forEach((ev) => el.addEventListener(ev, () => { if (ev !== 'blur' || dirty) { setPath(draft, el.dataset.p, el.value); markDirty(); } })));
+  app.querySelectorAll('[data-p]').forEach((el) => ['input', 'change', 'blur'].forEach((ev) => el.addEventListener(ev, () => { if (ev !== 'blur' || dirty) { setPath(draft, el.dataset.p, el.value); markDirty(); if (ev === 'change' && /nextMonths$|^date$/.test(el.dataset.p)) renderEdit(); } })));
   app.querySelectorAll('input[type=file][data-tag]').forEach((el) => el.addEventListener('change', () => addPhotos(el)));
   const pu = $('#phUnit'); if (pu) pu.addEventListener('change', () => { view.phUnit = pu.value; });
   fillPhotos(j);
@@ -505,6 +675,17 @@ app.addEventListener('click', async (e) => {
   if (t.dataset.deldraft) { confirmDraftDel = t.dataset.deldraft; return renderList(); }
   if (t.dataset.deldraftno) { confirmDraftDel = ''; return renderList(); }
   if (t.dataset.deldraftyes) { dropDraft(t.dataset.deldraftyes, true); confirmDraftDel = ''; toast = 'Draft deleted.'; return renderList(); }
+  if (t.dataset.scan) return scanSticker(+t.dataset.scan);
+  if (t.dataset.sticker || t.dataset.mkqr) {
+    const i = +(t.dataset.sticker || t.dataset.mkqr), inEdit = view.name === 'edit', j = inEdit ? draft : jobs.find((x) => x.id === view.id), u = j.units[i];
+    if (!u.recId) {
+      const id = await takeId();
+      if (!id) { alertBox(connected() ? "Couldn't get a sticker code from Google Drive. Check your signal and try again." : 'Connect Google Drive once to make QR stickers. After that you can make them with no signal.'); return; }
+      u.recId = id;
+      if (inEdit) { markDirty(); renderEdit(); } else { j.synced = false; await saveLocal(j); await refresh(); syncAll(); }
+    }
+    return showSticker(u.recId, unitLabel(u, i));
+  }
   if (t.dataset.rmunit) { draft.units.splice(+t.dataset.rmunit, 1); markDirty(); return renderEdit(); }
   if (t.dataset.rmph) { draft.photos.splice(+t.dataset.rmph, 1); markDirty(); return renderEdit(); }
   switch (t.dataset.act) {
